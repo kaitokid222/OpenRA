@@ -10,6 +10,7 @@
 #endregion
 
 using System;
+using System.IO;
 using System.Linq;
 using OpenRA.FileSystem;
 using OpenRA.Mods.Common.Terrain;
@@ -86,6 +87,33 @@ namespace OpenRA.Mods.Common.Widgets.Logic
 
 				if (map.Rules.TerrainInfo is ITerrainInfoNotifyMapCreated notifyMapCreated)
 					notifyMapCreated.MapCreated(map);
+
+				if (logicArgs.TryGetValue("SaveBeforeEditing", out var save) && FieldLoader.GetValue<bool>("SaveBeforeEditing", save.Value))
+				{
+					// Some launchers test by UID and need a persistent map before entering the editor.
+					void OpenSavedMap(string uid)
+					{
+						if (map.Package == null || string.IsNullOrEmpty(uid))
+							return;
+
+						var path = map.Package.Name;
+						using var parent = new Folder(Path.GetDirectoryName(path));
+						modData.MapCache.LoadMap(Path.GetFileName(path), parent, MapClassification.User, null);
+						if (modData.MapCache[uid].Status != MapStatus.Available)
+							return;
+
+						Game.LoadEditor(uid);
+						onSelect(uid);
+					}
+
+					Ui.OpenWindow("SAVE_MAP_PANEL", new WidgetArgs
+					{
+						{ "map", map }, { "world", world }, { "actorDefinitions", map.ActorDefinitions },
+						{ "playerDefinitions", map.PlayerDefinitions }, { "onSave", (Action<string>)OpenSavedMap },
+						{ "onExit", () => { Ui.CloseWindow(); onExit(); Game.RunAfterTick(map.Dispose); } }
+					});
+					return;
+				}
 
 				var package = new ZipFileLoader.ReadWriteZipFile();
 				map.Save(package);

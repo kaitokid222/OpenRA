@@ -344,17 +344,15 @@ namespace OpenRA.Mods.Common.Widgets
 			return name;
 		}
 
-		public static void BindPlayerNameAndStatus(LabelWithTooltipWidget label, Player p)
+		public static void BindPlayerNameAndStatus(LabelWidget label, Player p)
 		{
 			var name = new CachedTransform<(WinState WinState, Session.ClientState ClientState), string>(c =>
 			{
 				var text = WithSuffix(p.ResolvedPlayerName, c.WinState, c.ClientState);
 				var truncatedText = TruncateText(text, label.Bounds.Width, Game.Renderer.Fonts[label.Font]);
 
-				if (text != truncatedText)
-					label.GetTooltipText = () => text;
-				else
-					label.GetTooltipText = null;
+				if (label is LabelWithTooltipWidget tooltip)
+					tooltip.GetTooltipText = text != truncatedText ? () => text : null;
 
 				return truncatedText;
 			});

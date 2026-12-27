@@ -157,7 +157,7 @@ namespace OpenRA.Mods.Cnc.Traits
 		readonly HashSet<CPos> dirty = [];
 		readonly Queue<CPos> cleanDirty = [];
 		readonly HashSet<CPos> veinholeCells = [];
-		readonly byte maxDensity;
+		readonly int maxDensity;
 		readonly Color veinRadarColor;
 
 		readonly ISpriteSequence veinSequence;

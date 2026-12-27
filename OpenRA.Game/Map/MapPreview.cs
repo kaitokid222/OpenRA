@@ -237,6 +237,12 @@ namespace OpenRA
 				package = parentPackage.OpenPackage(Path, modData.ModFiles);
 		}
 
+		public Stream OpenMapFile(string path)
+		{
+			LoadPackage();
+			return package?.GetStream(path);
+		}
+
 		public Map ToMap(bool shellmap = false)
 		{
 			LoadPackage();

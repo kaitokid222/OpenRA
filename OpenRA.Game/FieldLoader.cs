@@ -846,7 +846,7 @@ namespace OpenRA
 			return GetValue(fieldName, fieldType, value, []);
 		}
 
-		static object GetValue(string fieldName, Type fieldType, MiniYaml yaml)
+		public static object GetValue(string fieldName, Type fieldType, MiniYaml yaml)
 		{
 			return GetValue(fieldName, fieldType, new YamlValue(yaml.Value), yaml.Nodes);
 		}

@@ -821,7 +821,7 @@ namespace OpenRA.Mods.Cnc.Traits
 
 					// Veins should be max density.
 					var veinType = map.Rules.Actors[SystemActors.World].TraitInfoOrDefault<ResourceLayerInfo>().ResourceTypes["Veins"];
-					var veinResourceTile = new ResourceTile(veinType.ResourceIndex, veinType.MaxDensity);
+					var veinResourceTile = new ResourceTile(veinType.ResourceIndex, checked((byte)veinType.MaxDensity));
 					foreach (var mpos in map.Resources.CellRegion.MapCoords)
 						if (map.Resources[mpos].Type == veinType.ResourceIndex)
 							map.Resources[mpos] = veinResourceTile;

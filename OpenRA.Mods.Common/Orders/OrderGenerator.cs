@@ -23,7 +23,9 @@ namespace OpenRA.Mods.Common.Orders
 		protected OrderGenerator(World world)
 		{
 			gameSettings = Game.Settings.Game;
-			if (gameSettings.MouseControlStyle == MouseControlStyle.Classic)
+
+			// Command cards target with the current selection even with classic controls.
+			if (this is not ILeftClickOrderGenerator && gameSettings.MouseControlStyle == MouseControlStyle.Classic)
 				world.Selection.Clear();
 		}
 

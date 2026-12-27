@@ -216,7 +216,7 @@ namespace OpenRA.Graphics
 		{
 			var samplers = SetRenderStateForSprite(s);
 			Util.FastCreateQuad(vertices, origin, s, samplers, ResolveTextureIndex(s, pal), vertexCount, size, tint, alpha, rotation);
-			vertexCount += 4;
+			TrackQuad(s.BlendMode);
 		}
 
 		internal void DrawSprite(Sprite s, int paletteTextureIndex, in Vector3 a, in Vector3 b, in Vector3 c, in Vector3 d, in Vector3 tint, float alpha)

@@ -25,11 +25,13 @@ namespace OpenRA.Mods.Common.Terrain
 {
 	public class DefaultTerrainLoader : ITerrainLoader
 	{
-		public DefaultTerrainLoader(ModData modData) { }
+		readonly Size? legacyTileSize;
+
+		public DefaultTerrainLoader(ModData modData) { legacyTileSize = modData.GetOrNull<MapGrid>()?.TileSize; }
 
 		public ITerrainInfo ParseTerrain(IReadOnlyFileSystem fileSystem, string path)
 		{
-			return new DefaultTerrain(fileSystem, path);
+			return new DefaultTerrain(fileSystem, path, legacyTileSize);
 		}
 	}
 
@@ -96,12 +98,15 @@ namespace OpenRA.Mods.Common.Terrain
 		readonly FrozenDictionary<string, byte> terrainIndexByType;
 		readonly byte defaultWalkableTerrainIndex;
 
-		public DefaultTerrain(IReadOnlyFileSystem fileSystem, string filepath)
+		public DefaultTerrain(IReadOnlyFileSystem fileSystem, string filepath, Size? legacyTileSize = null)
 		{
 			var yaml = MiniYaml.FromStream(fileSystem.Open(filepath), filepath)
 				.ToDictionary(x => x.Key, x => x.Value);
 
-			// General info
+			// Legacy manifests define one tile size for all terrain sets. Explicit terrain values win.
+			if (legacyTileSize.HasValue)
+				TileSize = legacyTileSize.Value;
+
 			FieldLoader.Load(this, yaml["General"]);
 
 			// TerrainTypes

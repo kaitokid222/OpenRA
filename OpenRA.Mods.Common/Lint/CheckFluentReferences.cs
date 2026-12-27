@@ -428,7 +428,7 @@ namespace OpenRA.Mods.Common.Lint
 						var chromeArgsReferences = logicType.GetCustomAttributes<IncludeChromeLogicArgsFluentReferencesAttribute>(true);
 						foreach (var methodName in chromeArgsReferences.SelectMany(a => a.MethodNames))
 						{
-							var dynamicReferencesMethod = logicType.GetMethod(methodName, StaticBinding, logicArgsTypes);
+							var dynamicReferencesMethod = logicType.GetMethod(methodName, StaticBinding | BindingFlags.FlattenHierarchy, logicArgsTypes);
 							var dynamicReferences = dynamicReferencesMethod.Invoke(null, [childNode.Value.ToDictionary()]);
 							foreach (var (key, reference) in (IEnumerable<(string Key, FluentReferenceAttribute Reference)>)dynamicReferences)
 								keys.Add(key, reference, logicType.Name);

@@ -155,10 +155,12 @@ namespace OpenRA.Mods.Common.Traits
 			return owner;
 		}
 
-		public EditorActorPreview Add(ActorReference reference)
+		public EditorActorPreview Add(ActorReference reference) => Add(NextActorName(), reference);
+
+		public EditorActorPreview Add(string name, ActorReference reference)
 		{
 			var owner = GetOrAddOwner(reference);
-			var preview = new EditorActorPreview(worldRenderer, NextActorName(), reference, owner);
+			var preview = new EditorActorPreview(worldRenderer, name, reference, owner);
 			Add(preview);
 			return preview;
 		}
