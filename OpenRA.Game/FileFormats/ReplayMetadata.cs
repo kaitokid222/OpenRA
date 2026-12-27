@@ -80,7 +80,7 @@ namespace OpenRA.FileFormats
 		{
 			try
 			{
-				using (var fs = new FileStream(path, FileMode.Open))
+				using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
 				{
 					if (!fs.CanSeek)
 						return null;

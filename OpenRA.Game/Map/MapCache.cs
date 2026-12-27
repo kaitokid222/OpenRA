@@ -82,13 +82,32 @@ namespace OpenRA
 		}
 
 		public void LoadMaps(ModData modData)
+			=> LoadMaps(modData, null);
+
+		internal void LoadMaps(ModData modData, string onlyUid, string localMap = null)
 		{
 			// Utility mod that does not support maps
 			if (manifest.MapFolders.Count == 0)
 				return;
 
 			var gridType = modData.GetOrCreate<MapGrid>().Type;
-			previews = new Cache<string, MapPreview>(uid => new MapPreview(modData, uid, gridType, this));
+			if (localMap == null || previews == null)
+				previews = new Cache<string, MapPreview>(uid => new MapPreview(modData, uid, gridType, this));
+
+			// The verifier uses an isolated profile. A LAN host can supply the
+			// exact editor map it already loaded, without scanning other user
+			// files or trusting the name as proof of the map contents.
+			if (localMap != null)
+			{
+				if (onlyUid == null || !Path.IsPathFullyQualified(localMap) ||
+					(!File.Exists(localMap) && !Directory.Exists(localMap)))
+					throw new InvalidDataException("Local recovery map unavailable.");
+
+				var parent = new Folder(Path.GetDirectoryName(localMap));
+				mapLocations.Add(parent, MapClassification.User);
+				LoadMapInternal(Path.GetFileName(localMap), parent, MapClassification.User, null, gridType, modData.GetRulesYaml(), onlyUid);
+				return;
+			}
 
 			// Enumerate map directories
 			foreach (var kv in manifest.MapFolders)
@@ -121,14 +140,33 @@ namespace OpenRA
 				}
 
 				mapLocations.Add(package, classification);
+#if IRONPOINTX
+				// Compiled system maps are immutable for this session. Tracking them also
+				// causes duplicate loads when other participants open the same shared cache.
+				if (classification == MapClassification.System && IronPointX.Core.Content.ContentSession.Active != null)
+					continue;
+#endif
 				mapDirectoryTrackers.Add(new MapDirectoryTracker(package, classification));
 			}
 
 			// PERF: Load the mod YAML once outside the loop, and reuse it when resolving each maps custom YAML.
 			var modDataRules = modData.GetRulesYaml();
-			foreach (var kv in MapLocations)
-				foreach (var map in kv.Key.Contents)
-					LoadMapInternal(map, kv.Key, kv.Value, null, gridType, modDataRules);
+			var sharedRules = new Dictionary<string, (ActorInfo World, ActorInfo Player)>();
+			var maps = MapLocations.SelectMany(kv => kv.Key.Contents.Select(map => (map, kv.Key, kv.Value))).ToArray();
+			var loaded = 0;
+			foreach (var (map, package, classification) in maps)
+			{
+#if IRONPOINTX
+				if (onlyUid == null && classification == MapClassification.User &&
+					IronPointX.Core.Content.ContentSession.Active?.Mount.IsVisible(package.Name, map) == false)
+					continue;
+#endif
+
+				LoadMapInternal(map, package, classification, null, gridType, modDataRules, onlyUid, sharedRules);
+				modData.Progress?.Report(LoadStage.Catalog, ++loaded, maps.Length);
+				if (onlyUid != null && previews.ContainsKey(onlyUid))
+					return;
+			}
 
 			// We only want to track maps in runtime, not at loadtime
 			LastModifiedMap = null;
@@ -140,7 +178,8 @@ namespace OpenRA
 		}
 
 		void LoadMapInternal(string map, IReadOnlyPackage package, MapClassification classification, string oldMap,
-			MapGridType? gridType = null, MiniYamlNode[][] modDataRules = null)
+			MapGridType? gridType = null, MiniYamlNode[][] modDataRules = null, string onlyUid = null,
+			Dictionary<string, (ActorInfo World, ActorInfo Player)> sharedRules = null)
 		{
 			IReadOnlyPackage mapPackage = null;
 			try
@@ -151,7 +190,13 @@ namespace OpenRA
 					if (mapPackage != null)
 					{
 						var uid = Map.ComputeUID(mapPackage);
-						previews[uid].UpdateFromMapWithoutOwningPackage(mapPackage, package, classification, gridType, modDataRules);
+						if (onlyUid != null && uid != onlyUid)
+						{
+							mapPackage.Dispose();
+							return;
+						}
+
+						previews[uid].UpdateFromMapWithoutOwningPackage(mapPackage, package, classification, gridType, modDataRules, sharedRules);
 						mapPackage.Dispose();
 
 						if (oldMap != uid)

@@ -66,11 +66,11 @@ namespace OpenRA.Mods.Common.Lint
 							granted.Add(g);
 				}
 
-				var unconsumed = granted.Except(consumed).ToList();
+				var unconsumed = granted.Except(consumed).Where(c => rules.Catalog?.ConsumesCondition(c) != true).ToList();
 				if (unconsumed.Count != 0)
 					emitWarning($"Actor type `{actorInfo.Key}` grants conditions that are not consumed: {unconsumed.JoinWith(", ")}.");
 
-				var ungranted = consumed.Except(granted).ToList();
+				var ungranted = consumed.Except(granted).Where(c => rules.Catalog?.GrantsCondition(c) != true).ToList();
 				if (ungranted.Count != 0)
 					emitError($"Actor type `{actorInfo.Key}` consumes conditions that are not granted: {ungranted.JoinWith(", ")}.");
 			}

@@ -28,6 +28,7 @@ namespace OpenRA
 		readonly Lazy<TypeDictionary> initDict;
 
 		internal TypeDictionary InitDict => initDict.Value;
+		public ActorInfo ResolveInfo(ActorInfo original) => original.WithInits(InitDict);
 
 		public ActorReference(string type)
 			: this(type, new MiniYaml("")) { }

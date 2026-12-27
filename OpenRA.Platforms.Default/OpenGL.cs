@@ -231,6 +231,13 @@ namespace OpenRA.Platforms.Default
 		public const int GL_FRAMEBUFFER = 0x8D40;
 		public const int GL_RENDERBUFFER = 0x8D41;
 		public const int GL_COLOR_ATTACHMENT0 = 0x8CE0;
+		public const int GL_DEPTH24_STENCIL8 = 0x88F0;
+		public const int GL_DEPTH_STENCIL_ATTACHMENT = 0x821A;
+		public const int GL_GREATER = 0x0204;
+		public const int GL_NOTEQUAL = 0x0205;
+		public const int GL_ALWAYS = 0x0207;
+		public const int GL_KEEP = 0x1E00;
+		public const int GL_REPLACE = 0x1E01;
 		public const int GL_DEPTH_ATTACHMENT = 0x8D00;
 		public const int GL_FRAMEBUFFER_COMPLETE = 0x8CD5;
 		public const int GL_FRAMEBUFFER_BINDING = 0x8CA6;
@@ -424,6 +431,14 @@ namespace OpenRA.Platforms.Default
 		public delegate void BlendFunc(int sfactor, int dfactor);
 		public static BlendFunc glBlendFunc { get; private set; }
 
+		public delegate void DepthMask(byte enabled);
+		public static DepthMask glDepthMask { get; private set; }
+		public delegate void ColorMask(byte red, byte green, byte blue, byte alpha);
+		public static ColorMask glColorMask { get; private set; }
+		public delegate void StencilFunc(int func, int reference, uint mask);
+		public static StencilFunc glStencilFunc { get; private set; }
+		public delegate void StencilOp(int fail, int depthFail, int pass);
+		public static StencilOp glStencilOp { get; private set; }
 		public delegate void DepthFunc(int func);
 		public static DepthFunc glDepthFunc { get; private set; }
 
@@ -618,6 +633,10 @@ namespace OpenRA.Platforms.Default
 				glBlendEquation = Bind<BlendEquation>("glBlendEquation");
 				glBlendEquationSeparate = Bind<BlendEquationSeparate>("glBlendEquationSeparate");
 				glBlendFunc = Bind<BlendFunc>("glBlendFunc");
+				glDepthMask = Bind<DepthMask>("glDepthMask");
+				glColorMask = Bind<ColorMask>("glColorMask");
+				glStencilFunc = Bind<StencilFunc>("glStencilFunc");
+				glStencilOp = Bind<StencilOp>("glStencilOp");
 				glDepthFunc = Bind<DepthFunc>("glDepthFunc");
 				glScissor = Bind<Scissor>("glScissor");
 				glReadPixels = Bind<ReadPixels>("glReadPixels");

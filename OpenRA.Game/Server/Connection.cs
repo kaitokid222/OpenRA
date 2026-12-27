@@ -28,22 +28,29 @@ namespace OpenRA.Server
 		// Cap ping history at 15 seconds as a balance between expiring stale state and having enough data for decent statistics
 		const int MaxPingSamples = 15;
 
-		public readonly int PlayerIndex;
+		public int PlayerIndex { get; internal set; }
+		internal string SeatPublicKey;
+		internal int LastPing;
+		internal int GameplayPingSamples;
+		internal long LastPacketTime => Interlocked.Read(ref lastReceivedTime);
 		public readonly string AuthToken;
 		public readonly EndPoint EndPoint;
 		public readonly Stopwatch ConnectionTimer = Stopwatch.StartNew();
 
-		public long TimeSinceLastResponse => Game.RunTime - lastReceivedTime;
+		public long TimeSinceLastResponse => Game.RunTime - LastPacketTime;
 
 		public bool TimeoutMessageShown;
 		public bool Validated;
 		public bool HandshakeReceived;
 		public int LastOrdersFrame;
+		internal byte LoadPercent;
 
-		long lastReceivedTime = 0;
+		long lastReceivedTime = Game.RunTime;
 
 		readonly BlockingCollection<byte[]> sendQueue = [];
-		readonly Queue<int> pingHistory = [];
+		int queuedBytes;
+		internal int QueuedBytes => Volatile.Read(ref queuedBytes);
+		readonly Queue<int> pingHistory = new();
 
 		public Connection(Server server, Socket socket, string authToken)
 		{
@@ -74,6 +81,7 @@ namespace OpenRA.Server
 			var (server, socket) = ((Server, Socket))s;
 			socket.Blocking = false;
 			socket.NoDelay = true;
+			socket.SendTimeout = 10000;
 
 			var receiveBuffer = new byte[1024];
 			var readBuffer = new List<byte>();
@@ -88,8 +96,8 @@ namespace OpenRA.Server
 			{
 				while (true)
 				{
-					// Wait up to 100ms for data to arrive before checking for data to send
-					if (socket.Poll(100000, SelectMode.SelectRead))
+					// Wait up to 10ms for data to arrive before checking for data to send
+					if (socket.Poll(10000, SelectMode.SelectRead))
 					{
 						var read = socket.Receive(receiveBuffer);
 						if (read == 0)
@@ -101,8 +109,6 @@ namespace OpenRA.Server
 						if (read > 0)
 						{
 							readBuffer.AddRange(receiveBuffer.Take(read));
-							lastReceivedTime = Game.RunTime;
-							TimeoutMessageShown = false;
 						}
 
 						while (readBuffer.Count >= expectLength)
@@ -129,6 +135,9 @@ namespace OpenRA.Server
 
 								case ReceiveState.Data:
 								{
+									Interlocked.Exchange(ref lastReceivedTime, Game.RunTime);
+									TimeoutMessageShown = false;
+
 									// Ping packets are sent and processed internally within this thread to reduce
 									// server-introduced latencies from polling loops
 									if (expectLength == 10 && bytes[0] == (byte)OrderType.Ping)
@@ -198,8 +207,13 @@ namespace OpenRA.Server
 							else if (error != SocketError.Success)
 								throw new SocketException((int)error);
 
+							if (sent == 0)
+								return;
+
 							start += sent;
 						}
+
+						Interlocked.Add(ref queuedBytes, -length);
 					}
 				}
 			}
@@ -219,6 +233,7 @@ namespace OpenRA.Server
 			if (sendQueue.IsAddingCompleted)
 				return false;
 
+			Interlocked.Add(ref queuedBytes, data.Length);
 			try
 			{
 				sendQueue.Add(data);
@@ -227,6 +242,7 @@ namespace OpenRA.Server
 			catch (InvalidOperationException)
 			{
 				// Occurs if the collection is marked completed for adding by another thread.
+				Interlocked.Add(ref queuedBytes, -data.Length);
 				return false;
 			}
 		}

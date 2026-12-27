@@ -166,7 +166,7 @@ namespace OpenRA.Mods.Common.Traits
 			if (opportunityTargetIsPersistentTarget && opportunityForceAttack && newTarget == OpportunityTarget)
 				forceAttack = true;
 
-			return new AttackActivity(self, source, newTarget, allowMove, forceAttack, targetLineColor);
+			return new AttackActivity(self, this, source, newTarget, allowMove, forceAttack, targetLineColor);
 		}
 
 		public override void OnResolveAttackOrder(Actor self, Activity activity, in Target target, bool queued, bool forceAttack)
@@ -250,9 +250,10 @@ namespace OpenRA.Mods.Common.Traits
 			bool hasTicked;
 			bool returnToBase = false;
 
-			public AttackActivity(Actor self, AttackSource source, in Target target, bool allowMove, bool forceAttack, Color? targetLineColor = null)
+			public AttackActivity(Actor self, AttackFollow attack, AttackSource source, in Target target,
+				bool allowMove, bool forceAttack, Color? targetLineColor)
 			{
-				attack = self.Trait<AttackFollow>();
+				this.attack = attack;
 				move = allowMove ? self.TraitOrDefault<IMove>() : null;
 				revealsShroud = self.TraitsImplementing<RevealsShroud>().ToArray();
 				rearmable = self.TraitOrDefault<Rearmable>();
@@ -444,6 +445,8 @@ namespace OpenRA.Mods.Common.Traits
 				if (!lastVisibleTarget.IsValidFor(self) || !autoTarget.HasValidTargetPriority(self, lastVisibleOwner, lastVisibleTargetTypes))
 					attack.ClearRequestedTarget();
 			}
+
+			public override Target GetOrderTarget(Actor self) => useLastVisibleTarget ? lastVisibleTarget : target;
 
 			public override IEnumerable<TargetLineNode> TargetLineNodes(Actor self)
 			{

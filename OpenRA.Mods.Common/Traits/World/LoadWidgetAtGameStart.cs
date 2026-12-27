@@ -61,6 +61,9 @@ namespace OpenRA.Mods.Common.Traits
 
 		void IWorldLoaded.WorldLoaded(World world, WorldRenderer wr)
 		{
+			if (Game.IsReconstructing)
+				return;
+
 			if (!world.IsLoadingGameSave && info.ClearRoot)
 				Ui.ResetAll();
 

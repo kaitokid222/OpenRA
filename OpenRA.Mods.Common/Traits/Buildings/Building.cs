@@ -36,12 +36,21 @@ namespace OpenRA.Mods.Common.Traits
 		[Desc("x means cell is blocked, capital X means blocked but not counting as targetable, ",
 			"= means part of the footprint but passable, _ means completely empty.")]
 		[FieldLoader.LoadUsing(nameof(LoadFootprint))]
-		public readonly FrozenDictionary<CVec, FootprintCellType> Footprint;
+		public FrozenDictionary<CVec, FootprintCellType> Footprint;
 
-		public readonly CVec Dimensions = new(1, 1);
+		public CVec Dimensions = new(1, 1);
 
 		[Desc("Shift center of the actor by this offset.")]
-		public readonly WVec LocalCenterOffset = WVec.Zero;
+		public WVec LocalCenterOffset = WVec.Zero;
+
+		public BuildingInfo Rotated(Func<CVec, CVec> cell, Func<WVec, WVec> vector, bool swapAxes)
+		{
+			var result = (BuildingInfo)MemberwiseClone();
+			if (swapAxes) result.Dimensions = new CVec(Dimensions.Y, Dimensions.X);
+			result.Footprint = Footprint.ToFrozenDictionary(p => cell(p.Key), p => p.Value);
+			result.LocalCenterOffset = vector(LocalCenterOffset);
+			return result;
+		}
 
 		public readonly bool RequiresBaseProvider = false;
 

@@ -31,13 +31,22 @@ namespace OpenRA.Platforms.Default
 		bool disposed;
 
 		readonly Lock syncObject = new();
-		readonly Size windowSize;
+		Size windowSize;
+		SDL.SDL_HitTest windowHitTest;
+		int titleHeight, buttonsWidth;
+		bool customChrome;
+		bool geometryDirty;
+		long geometryChangedAt;
+		public WindowMode WindowMode { get; private set; }
+		public bool IsMaximized => (SDL.SDL_GetWindowFlags(window) & (uint)SDL.SDL_WindowFlags.SDL_WINDOW_MAXIMIZED) != 0;
 		Size surfaceSize;
 		float windowScale = 1f;
 		int2? lockedMousePosition;
 		float scaleModifier;
 		readonly GLProfile profile;
 		readonly GLProfile[] supportedProfiles;
+		readonly bool offscreen = Environment.GetEnvironmentVariable("OPENRA_RENDER_OFFSCREEN") == "1";
+		bool showOnFirstPresent = Platform.CurrentPlatform == PlatformType.Windows;
 
 		internal IntPtr Window
 		{
@@ -120,9 +129,16 @@ namespace OpenRA.Platforms.Default
 		}
 
 		public event Action<float, float, float, float> OnWindowScaleChanged = (oldNative, oldEffective, newNative, newEffective) => { };
+		public event Action OnWindowSizeChanged = () => { };
 
 		[DllImport("user32.dll")]
 		static extern bool SetProcessDPIAware();
+
+		[DllImport("user32.dll")]
+		static extern bool SetProcessDpiAwarenessContext(IntPtr context);
+
+		[DllImport("user32.dll")]
+		static extern uint GetDpiForWindow(IntPtr handle);
 
 		[DllImport("libX11")]
 		static extern IntPtr XInternAtom(IntPtr display, string atom_name, bool only_if_exists);
@@ -140,10 +156,14 @@ namespace OpenRA.Platforms.Default
 			lock (syncObject)
 			{
 				this.scaleModifier = scaleModifier;
+				WindowMode = windowMode;
 
 				// Disable legacy scaling on Windows
 				if (Platform.CurrentPlatform == PlatformType.Windows)
-					SetProcessDPIAware();
+				{
+					try { SetProcessDpiAwarenessContext(new IntPtr(-4)); }
+					catch (EntryPointNotFoundException) { SetProcessDPIAware(); }
+				}
 
 				// Decide which OpenGL profile to use.
 				// Prefer standard GL over GLES provided by the native driver
@@ -225,14 +245,18 @@ namespace OpenRA.Platforms.Default
 
 				Console.WriteLine($"Using resolution: {windowSize.Width}x{windowSize.Height}");
 
-				const SDL.SDL_WindowFlags WindowFlags = SDL.SDL_WindowFlags.SDL_WINDOW_OPENGL | SDL.SDL_WindowFlags.SDL_WINDOW_ALLOW_HIGHDPI;
+				if (windowMode == WindowMode.Windowed && SDL.SDL_GetDisplayUsableBounds(videoDisplay, out var usable) == 0)
+					surfaceSize = windowSize = new Size(Math.Min(windowSize.Width, usable.w), Math.Min(windowSize.Height, usable.h));
+
+				const SDL.SDL_WindowFlags WindowFlags = SDL.SDL_WindowFlags.SDL_WINDOW_OPENGL |
+					SDL.SDL_WindowFlags.SDL_WINDOW_ALLOW_HIGHDPI | SDL.SDL_WindowFlags.SDL_WINDOW_RESIZABLE;
 
 				// HiDPI doesn't work properly on OSX with (legacy) fullscreen mode
 				if (Platform.CurrentPlatform == PlatformType.OSX && windowMode == WindowMode.Fullscreen)
 					SDL.SDL_SetHint(SDL.SDL_HINT_VIDEO_HIGHDPI_DISABLED, "1");
 
 				window = SDL.SDL_CreateWindow("OpenRA", SDL.SDL_WINDOWPOS_CENTERED_DISPLAY(videoDisplay), SDL.SDL_WINDOWPOS_CENTERED_DISPLAY(videoDisplay),
-					windowSize.Width, windowSize.Height, WindowFlags);
+					windowSize.Width, windowSize.Height, showOnFirstPresent || offscreen ? WindowFlags | SDL.SDL_WindowFlags.SDL_WINDOW_HIDDEN : WindowFlags);
 
 				if (Platform.CurrentPlatform == PlatformType.Linux)
 				{
@@ -343,7 +367,7 @@ namespace OpenRA.Platforms.Default
 			// The calling thread will then have more time to process other tasks, since rendering happens in parallel.
 			// If the calling thread is the main game thread, this means it can run more logic and render ticks.
 			// This is disabled when running in windowed mode on Windows because it breaks the ability to minimize/restore the window.
-			if (Platform.CurrentPlatform == PlatformType.Windows && windowMode == WindowMode.Windowed)
+			if (Platform.CurrentPlatform == PlatformType.Windows)
 			{
 				var ctx = new Sdl2GraphicsContext(this);
 				ctx.InitializeOpenGL();
@@ -356,6 +380,7 @@ namespace OpenRA.Platforms.Default
 
 			SDL.SDL_SetModState(SDL.SDL_Keymod.KMOD_NONE);
 			input = new Sdl2Input();
+			ApplyWindowSettings(Game.Settings.Graphics);
 		}
 
 		static byte[] DoublePixelData(byte[] data, Size size)
@@ -421,10 +446,39 @@ namespace OpenRA.Platforms.Default
 				SDL.SDL_ShowCursor((int)SDL.SDL_bool.SDL_FALSE);
 		}
 
+		internal void Present()
+		{
+			SDL.SDL_GL_SwapWindow(window);
+			if (showOnFirstPresent && !offscreen)
+			{
+				if (WindowMode == WindowMode.Windowed && Game.Settings.Graphics.WindowMaximized)
+					SDL.SDL_MaximizeWindow(window);
+				showOnFirstPresent = false;
+				SDL.SDL_ShowWindow(window);
+				FitMaximizedWindowToWorkArea();
+			}
+		}
+
 		public void SetWindowTitle(string title)
 		{
 			VerifyThreadAffinity();
 			SDL.SDL_SetWindowTitle(window, title);
+		}
+
+		internal void FitMaximizedWindowToWorkArea()
+		{
+			// Windows can maximize a borderless SDL window over the taskbar.
+			if (Platform.CurrentPlatform != PlatformType.Windows || !customChrome || WindowMode != WindowMode.Windowed || !IsMaximized
+				|| SDL.SDL_GetDisplayUsableBounds(CurrentDisplay, out var bounds) != 0)
+				return;
+
+			SDL.SDL_GetWindowSize(window, out var width, out var height);
+			if (width != bounds.w || height != bounds.h)
+				SDL.SDL_SetWindowSize(window, bounds.w, bounds.h);
+
+			SDL.SDL_GetWindowPosition(window, out var x, out var y);
+			if (x != bounds.x || y != bounds.y)
+				SDL.SDL_SetWindowPosition(window, bounds.x, bounds.y);
 		}
 
 		public void SetRelativeMouseMode(bool mode)
@@ -445,25 +499,164 @@ namespace OpenRA.Platforms.Default
 
 		internal void WindowSizeChanged()
 		{
-			// The ratio between pixels and points can change when moving between displays in OSX
-			// We need to recalculate our scale to account for the potential change in the actual rendered area
-			if (Platform.CurrentPlatform == PlatformType.OSX)
+			SDL.SDL_GetWindowSize(window, out var width, out var height);
+			SDL.SDL_GL_GetDrawableSize(window, out var drawableWidth, out var drawableHeight);
+			if (width <= 0 || height <= 0 || drawableWidth <= 0 || drawableHeight <= 0)
+				return;
+			var oldScale = windowScale;
+			var oldSize = windowSize;
+			var oldSurface = surfaceSize;
+			lock (syncObject)
 			{
-				SDL.SDL_GL_GetDrawableSize(Window, out var width, out var height);
-
-				if (width != SurfaceSize.Width || height != SurfaceSize.Height)
-				{
-					float oldScale;
-					lock (syncObject)
-					{
-						oldScale = windowScale;
-						surfaceSize = new Size(width, height);
-						windowScale = width * 1f / windowSize.Width;
-					}
-
-					OnWindowScaleChanged(oldScale, oldScale * scaleModifier, windowScale, windowScale * scaleModifier);
-				}
+				windowScale = Platform.CurrentPlatform == PlatformType.OSX ? drawableWidth * 1f / width : QueryWindowScale();
+				windowSize = Platform.CurrentPlatform == PlatformType.OSX ? new Size(width, height)
+					: new Size((int)(width / windowScale), (int)(height / windowScale));
+				surfaceSize = new Size(drawableWidth, drawableHeight);
 			}
+
+			if (oldScale != windowScale)
+				OnWindowScaleChanged(oldScale, oldScale * scaleModifier, windowScale, windowScale * scaleModifier);
+			if (oldSize != windowSize || oldSurface != surfaceSize)
+				OnWindowSizeChanged();
+			RememberWindowGeometry();
+		}
+
+		float QueryWindowScale()
+		{
+			var scaleVariable = Environment.GetEnvironmentVariable("OPENRA_DISPLAY_SCALE");
+			if (float.TryParse(scaleVariable, NumberStyles.Float, NumberFormatInfo.InvariantInfo, out var scale) && scale > 0)
+				return scale;
+			if (Platform.CurrentPlatform == PlatformType.Windows)
+			{
+				try
+				{
+					var info = default(SDL.SDL_SysWMinfo);
+					SDL.SDL_VERSION(out info.version);
+					if (SDL.SDL_GetWindowWMInfo(window, ref info) == SDL.SDL_bool.SDL_TRUE)
+					{
+						var dpi = GetDpiForWindow(info.info.win.window);
+						if (dpi > 0)
+							return dpi / 96f;
+					}
+				}
+				catch (EntryPointNotFoundException) { }
+			}
+
+			return windowScale;
+		}
+
+		internal void RememberWindowGeometry()
+		{
+			if (showOnFirstPresent || WindowMode != WindowMode.Windowed || IsSuspended || DisplaySettingsTransaction.IsPending)
+				return;
+			var settings = Game.Settings.Graphics;
+			settings.VideoDisplay = Math.Max(0, CurrentDisplay);
+			settings.WindowMaximized = IsMaximized;
+			if (!IsMaximized)
+			{
+				SDL.SDL_GetWindowPosition(window, out var x, out var y);
+				settings.WindowPosition = new int2(x, y);
+				settings.WindowedSize = new int2(windowSize.Width, windowSize.Height);
+			}
+
+			geometryDirty = true;
+			geometryChangedAt = Game.RunTime;
+		}
+
+		public void ApplyWindowSettings(GraphicSettings settings)
+		{
+			VerifyThreadAffinity();
+			var display = Math.Clamp(settings.VideoDisplay, 0, Math.Max(0, DisplayCount - 1));
+			if (SDL.SDL_SetWindowFullscreen(window, 0) != 0)
+				throw new InvalidOperationException(SDL.SDL_GetError());
+			SDL.SDL_RestoreWindow(window);
+			WindowMode = settings.Mode;
+			SDL.SDL_SetWindowBordered(window, customChrome && WindowMode == WindowMode.Windowed ? SDL.SDL_bool.SDL_FALSE : SDL.SDL_bool.SDL_TRUE);
+			SDL.SDL_SetWindowResizable(window, SDL.SDL_bool.SDL_TRUE);
+			SDL.SDL_SetWindowPosition(window, SDL.SDL_WINDOWPOS_CENTERED_DISPLAY(display), SDL.SDL_WINDOWPOS_CENTERED_DISPLAY(display));
+			var scale = Platform.CurrentPlatform == PlatformType.OSX ? 1 : QueryWindowScale();
+			if (SDL.SDL_GetDisplayUsableBounds(display, out var bounds) != 0)
+				SDL.SDL_GetDisplayBounds(display, out bounds);
+			if (WindowMode == WindowMode.Windowed)
+			{
+				var width = Math.Clamp((int)(Math.Max(640, settings.WindowedSize.X) * scale), 1, Math.Max(1, bounds.w));
+				var height = Math.Clamp((int)(Math.Max(480, settings.WindowedSize.Y) * scale), 1, Math.Max(1, bounds.h));
+				SDL.SDL_SetWindowMinimumSize(window, Math.Min((int)(1280 * scale), bounds.w), Math.Min((int)(720 * scale), bounds.h));
+				SDL.SDL_SetWindowSize(window, width, height);
+				var x = settings.WindowPosition.X == int.MinValue ? bounds.x + (bounds.w - width) / 2 : settings.WindowPosition.X;
+				var y = settings.WindowPosition.Y == int.MinValue ? bounds.y + (bounds.h - height) / 2 : settings.WindowPosition.Y;
+				SDL.SDL_SetWindowPosition(window, Math.Clamp(x, bounds.x, bounds.x + Math.Max(0, bounds.w - width)),
+					Math.Clamp(y, bounds.y, bounds.y + Math.Max(0, bounds.h - height)));
+				if (settings.WindowMaximized && !showOnFirstPresent)
+					SDL.SDL_MaximizeWindow(window);
+			}
+			else
+			{
+				if (WindowMode == WindowMode.Fullscreen && settings.FullscreenSize.X > 0 && settings.FullscreenSize.Y > 0)
+				{
+					SDL.SDL_GetCurrentDisplayMode(display, out var mode);
+					mode.w = settings.FullscreenSize.X;
+					mode.h = settings.FullscreenSize.Y;
+					if (SDL.SDL_SetWindowDisplayMode(window, ref mode) != 0)
+						throw new InvalidOperationException(SDL.SDL_GetError());
+				}
+
+				var flags = WindowMode == WindowMode.Fullscreen ? SDL.SDL_WindowFlags.SDL_WINDOW_FULLSCREEN : SDL.SDL_WindowFlags.SDL_WINDOW_FULLSCREEN_DESKTOP;
+				if (SDL.SDL_SetWindowFullscreen(window, (uint)flags) != 0)
+					throw new InvalidOperationException(SDL.SDL_GetError());
+			}
+
+			WindowSizeChanged();
+		}
+
+		public bool ConfigureWindowChrome(int newTitleHeight, int newButtonsWidth)
+		{
+			VerifyThreadAffinity();
+			titleHeight = Math.Max(0, newTitleHeight);
+			buttonsWidth = Math.Max(0, newButtonsWidth);
+			windowHitTest ??= HitTest;
+			customChrome = Game.Settings.Graphics.UseCustomWindowChrome && titleHeight > 0 && SDL.SDL_SetWindowHitTest(window, windowHitTest, IntPtr.Zero) == 0;
+			SDL.SDL_SetWindowBordered(window, customChrome && WindowMode == WindowMode.Windowed ? SDL.SDL_bool.SDL_FALSE : SDL.SDL_bool.SDL_TRUE);
+			return customChrome;
+		}
+
+		SDL.SDL_HitTestResult HitTest(IntPtr unusedWindow, IntPtr position, IntPtr unusedData)
+		{
+			if (!customChrome || WindowMode != WindowMode.Windowed)
+				return SDL.SDL_HitTestResult.SDL_HITTEST_NORMAL;
+			var point = Marshal.PtrToStructure<SDL.SDL_Point>(position);
+			var scale = Platform.CurrentPlatform == PlatformType.OSX ? scaleModifier : windowScale * scaleModifier;
+			var x = point.x / scale;
+			var y = point.y / scale;
+			var width = EffectiveWindowSize.Width;
+			var height = EffectiveWindowSize.Height;
+			if (!IsMaximized)
+			{
+				if (y < 5)
+					return x < 5 ? SDL.SDL_HitTestResult.SDL_HITTEST_RESIZE_TOPLEFT : x >= width - 5 ?
+						SDL.SDL_HitTestResult.SDL_HITTEST_RESIZE_TOPRIGHT : SDL.SDL_HitTestResult.SDL_HITTEST_RESIZE_TOP;
+				if (y >= height - 5)
+					return x < 5 ? SDL.SDL_HitTestResult.SDL_HITTEST_RESIZE_BOTTOMLEFT : x >= width - 5 ?
+						SDL.SDL_HitTestResult.SDL_HITTEST_RESIZE_BOTTOMRIGHT : SDL.SDL_HitTestResult.SDL_HITTEST_RESIZE_BOTTOM;
+				if (x < 5)
+					return SDL.SDL_HitTestResult.SDL_HITTEST_RESIZE_LEFT;
+				if (x >= width - 5)
+					return SDL.SDL_HitTestResult.SDL_HITTEST_RESIZE_RIGHT;
+			}
+
+			return y < titleHeight && x < width - buttonsWidth ? SDL.SDL_HitTestResult.SDL_HITTEST_DRAGGABLE : SDL.SDL_HitTestResult.SDL_HITTEST_NORMAL;
+		}
+
+		public void MinimizeWindow() => SDL.SDL_MinimizeWindow(window);
+		public void ToggleWindowMaximized()
+		{
+			if (WindowMode != WindowMode.Windowed)
+				return;
+			if (IsMaximized)
+				SDL.SDL_RestoreWindow(window);
+			else
+				SDL.SDL_MaximizeWindow(window);
+			WindowSizeChanged();
 		}
 
 		public void Dispose()
@@ -472,6 +665,8 @@ namespace OpenRA.Platforms.Default
 				return;
 
 			disposed = true;
+			if (geometryDirty && !DisplaySettingsTransaction.IsPending)
+				Game.Settings.Save();
 
 			Context?.Dispose();
 
@@ -497,6 +692,11 @@ namespace OpenRA.Platforms.Default
 		{
 			VerifyThreadAffinity();
 			input.PumpInput(this, inputHandler, lockedMousePosition);
+			if (geometryDirty && !DisplaySettingsTransaction.IsPending && Game.RunTime - geometryChangedAt > 750)
+			{
+				Game.Settings.Save();
+				geometryDirty = false;
+			}
 
 			if (lockedMousePosition.HasValue)
 				SDL.SDL_WarpMouseInWindow(window, lockedMousePosition.Value.X, lockedMousePosition.Value.Y);
@@ -576,7 +776,7 @@ namespace OpenRA.Platforms.Default
 
 			const SDL.SDL_WindowFlags Flags = SDL.SDL_WindowFlags.SDL_WINDOW_HIDDEN | SDL.SDL_WindowFlags.SDL_WINDOW_OPENGL;
 			var window = SDL.SDL_CreateWindow("", 0, 0, 1, 1, Flags);
-			if (window == IntPtr.Zero || !string.IsNullOrEmpty(SDL.SDL_GetError()))
+			if (window == IntPtr.Zero)
 			{
 				errorLog.Add($"{profile}: SDL window creation failed: {SDL.SDL_GetError()}");
 				SDL.SDL_ClearError();

@@ -51,6 +51,7 @@ namespace OpenRA.Activities
 		public ActivityState State { get; private set; }
 
 		Activity childActivity;
+		internal Activity RecoveryChild => ChildActivity;
 		protected Activity ChildActivity
 		{
 			get => SkipDoneActivities(childActivity);
@@ -252,6 +253,10 @@ namespace OpenRA.Activities
 				NextActivity?.PrintActivityTree(self, origin, level);
 			}
 		}
+
+		// Read-only simulation target of this order. A move exposes its destination,
+		// not its next waypoint. No dependence on line rendering or local selection.
+		public virtual Target GetOrderTarget(Actor self) => GetTargets(self).LastOrDefault();
 
 		public virtual IEnumerable<Target> GetTargets(Actor self)
 		{

@@ -28,6 +28,32 @@ namespace OpenRA
 		readonly Cache<Type, ConstructorInfo> ctorCache;
 		readonly (Assembly Assembly, string Namespace)[] assemblies;
 
+		/// <summary>
+		/// Registers an assembly already loaded by the host before initializing any mods.
+		/// Only identical file content is shared; other mod assembly versions retain their own load contexts.
+		/// </summary>
+		public static void RegisterAssembly(Assembly assembly)
+		{
+			ArgumentNullException.ThrowIfNull(assembly);
+			if (assembly.IsDynamic || string.IsNullOrEmpty(assembly.Location))
+				throw new ArgumentException("Registered assemblies must have a backing file.", nameof(assembly));
+
+			string hash;
+			using (var stream = File.OpenRead(assembly.Location))
+				hash = CryptoUtil.SHA1Hash(stream);
+
+			if (ResolvedAssemblies.TryGetValue(hash, out var existing))
+			{
+				if (!ReferenceEquals(existing, assembly))
+					throw new InvalidOperationException("This assembly content already has a different load-context identity. " +
+						"Register host assemblies before initializing mods.");
+
+				return;
+			}
+
+			ResolvedAssemblies.Add(hash, assembly);
+		}
+
 		public ObjectCreator(Manifest manifest, InstalledMods mods)
 		{
 			typeCache = new Cache<string, Type>(FindType);

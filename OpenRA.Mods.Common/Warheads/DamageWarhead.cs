@@ -10,18 +10,41 @@
 #endregion
 
 using System.Collections.Frozen;
+using System.Collections.Generic;
 using System.Linq;
 using OpenRA.GameRules;
 using OpenRA.Mods.Common.Traits;
 using OpenRA.Primitives;
 using OpenRA.Traits;
+using Hit = OpenRA.Traits.Damage;
 
 namespace OpenRA.Mods.Common.Warheads
 {
+	public interface IDamageProfile
+	{
+		IEnumerable<(DamageWarhead Hit, int Delay)> KnownDamage { get; }
+	}
+
+	public static class DamageProfiles
+	{
+		public static IEnumerable<(DamageWarhead Hit, int Delay)> KnownDamage(this WeaponInfo weapon)
+		{
+			foreach (var head in weapon.Warheads)
+				if (head is DamageWarhead damage)
+					yield return (damage, damage.Delay);
+				else if (head is IDamageProfile profile)
+					foreach (var child in profile.KnownDamage)
+						yield return child;
+		}
+	}
+
 	public abstract class DamageWarhead : Warhead
 	{
 		[Desc("How much (raw) damage to deal.")]
 		public readonly int Damage = 0;
+
+		[Desc("Extra base damage per point of firepower bonus. Does not affect healing.")]
+		public readonly int BonusPerPoint = 1;
 
 		[Desc("Types of damage that this warhead causes. Leave empty for no damage types.")]
 		public readonly BitSet<DamageType> DamageTypes = default;
@@ -83,10 +106,48 @@ namespace OpenRA.Mods.Common.Warheads
 			return Util.ApplyPercentageModifiers(100, armor);
 		}
 
+		// Also used by weapon tooltips before target-specific modifiers.
+		public decimal ModifiedDamage(int bonus, IEnumerable<int> modifiers)
+		{
+			var amount = Damage > 0 ? System.Math.Max(0, Damage + (decimal)bonus * BonusPerPoint) : Damage;
+			foreach (var modifier in modifiers)
+				amount = Util.ScalePercent(amount, modifier);
+			return amount;
+		}
+
+		// Shared by the simulation and read-only previews. A zero multiplier is
+		// an immunity. Healing bypasses both armor and the minimum weapon hit.
+		public Hit ResolveDamage(int bonus, IEnumerable<int> modifiers, int materialPercent, long armorPoints)
+		{
+			// Limit only values far outside the native HP domain before
+			// multiplying by the fixed scale and material percentage.
+			var modified = System.Math.Clamp(ModifiedDamage(bonus, modifiers), -1000000000000000000m, 1000000000000000000m);
+			var amount = System.Math.Clamp(modified * Hit.Scale * (materialPercent / 100m), long.MinValue / 2, long.MaxValue / 2);
+			if (amount <= 0)
+				return Hit.FromMilli((long)amount, DamageTypes);
+
+			amount = System.Math.Max(Hit.MinimumHit, amount - armorPoints * Hit.Scale);
+			return Hit.FromMilli((long)amount, DamageTypes, Hit.MinimumHit);
+		}
+
 		protected virtual void InflictDamage(Actor victim, Actor firedBy, HitShape shape, WarheadArgs args)
 		{
-			var damage = Util.ApplyPercentageModifiers(Damage, args.DamageModifiers.Append(DamageVersus(victim, shape, args)));
-			victim.InflictDamage(firedBy, new Damage(damage, DamageTypes));
+			var points = 0L;
+			if (Damage > 0)
+				foreach (var armor in victim.TraitsImplementing<Armor>())
+					if (!armor.IsTraitDisabled && armor.Points > 0 &&
+						(armor.Info.Type == null || shape.Info.ArmorTypes.IsEmpty || shape.Info.ArmorTypes.Contains(armor.Info.Type)))
+						points += armor.Points;
+
+			if (Damage > 0 && victim.TraitOrDefault<ILiveModifiers>() is { } live)
+				points = System.Math.Max(0, points + live.ArmorPoints);
+
+			var hp = args.DamageResolved == null ? null : victim.TraitOrDefault<IHealth>();
+			var before = hp?.MilliHP ?? 0;
+			victim.InflictDamage(firedBy, ResolveDamage(args.DamageBonus, args.DamageModifiers,
+				DamageVersus(victim, shape, args), points));
+			if (hp != null)
+				args.DamageResolved(victim, before - hp.MilliHP);
 		}
 
 		protected abstract void DoImpact(WPos pos, Actor firedBy, WarheadArgs args);

@@ -40,6 +40,18 @@ namespace OpenRA.Graphics
 		readonly Lazy<DebugVisualizations> debugVis;
 		readonly Func<string, PaletteReference> createPaletteReference;
 		readonly bool enableDepthBuffer;
+		internal readonly bool ActorOcclusion;
+		public bool ShowActorSilhouettes { get; set; } = true;
+
+		// Disjoint actors can share both stencil passes, including multipart vehicles.
+		// Coarse screen bins conservatively include antialiased edge pixels.
+		sealed class SilhouetteBatch
+		{
+			public readonly HashSet<int2> Bins = [];
+			public readonly List<(SpriteRenderable Sprite, Vector3 Tint)> Sprites = [];
+		}
+
+		readonly List<SilhouetteBatch> silhouetteBatches = [];
 
 		readonly List<IFinalizedRenderable> preparedRenderables = [];
 		readonly List<IFinalizedRenderable> preparedOverlayRenderables = [];
@@ -61,6 +73,7 @@ namespace OpenRA.Graphics
 
 			var mapGrid = modData.GetOrCreate<MapGrid>();
 			enableDepthBuffer = mapGrid.EnableDepthBuffer;
+			ActorOcclusion = enableDepthBuffer && mapGrid.ActorOcclusion;
 
 			foreach (var pal in world.TraitDict.ActorsWithTrait<ILoadsPalettes>())
 				pal.Trait.LoadPalettes(this);
@@ -140,8 +153,14 @@ namespace OpenRA.Graphics
 		// PERF: Avoid LINQ.
 		void GenerateRenderables()
 		{
-			foreach (var actor in onScreenActors)
+			foreach (var actor in onScreenActors.OrderBy(a => a.ActorID))
+			{
+				var start = renderablesBuffer.Count;
 				renderablesBuffer.AddRange(actor.Render(this));
+				if (ActorOcclusion && ShowActorSilhouettes && World.Selection.Contains(actor) && start != renderablesBuffer.Count &&
+					!actor.Info.HasTraitInfo<ISuppressActorSilhouetteInfo>() && !World.FogObscures(actor))
+					CollectSilhouette(actor, start);
+			}
 
 			renderablesBuffer.AddRange(World.WorldActor.Render(this));
 
@@ -172,6 +191,81 @@ namespace OpenRA.Graphics
 
 			// PERF: Reuse collection to avoid allocations.
 			renderablesBuffer.Clear();
+		}
+
+		void CollectSilhouette(Actor actor, int start)
+		{
+			var bounds = Rectangle.Empty;
+			for (var i = start; i < renderablesBuffer.Count; i++)
+				if (renderablesBuffer[i] is SpriteRenderable { IsDecoration: false, Alpha: > 0 } sprite)
+				{
+					var rect = sprite.ScreenBounds(this);
+					bounds = bounds.IsEmpty ? rect : Rectangle.Union(bounds, rect);
+				}
+
+			if (bounds.IsEmpty)
+				return;
+
+			var left = (bounds.Left - 1) >> 6;
+			var right = (bounds.Right + 1) >> 6;
+			var top = (bounds.Top - 1) >> 6;
+			var bottom = (bounds.Bottom + 1) >> 6;
+			bool Overlaps(SilhouetteBatch batch)
+			{
+				for (var y = top; y <= bottom; y++)
+					for (var x = left; x <= right; x++)
+						if (batch.Bins.Contains(new int2(x, y)))
+							return true;
+				return false;
+			}
+
+			var index = 0;
+			while (index < silhouetteBatches.Count && Overlaps(silhouetteBatches[index]))
+				index++;
+			if (index == silhouetteBatches.Count)
+				silhouetteBatches.Add(new SilhouetteBatch());
+			var batch = silhouetteBatches[index];
+			for (var y = top; y <= bottom; y++)
+				for (var x = left; x <= right; x++)
+					batch.Bins.Add(new int2(x, y));
+
+			var owner = actor.EffectiveOwner?.Owner ?? actor.Owner;
+			var c = owner?.Color ?? Color.White;
+			var tint = .25f * Vector3.One + .75f / 255 * new Vector3(c.R, c.G, c.B);
+			for (var i = start; i < renderablesBuffer.Count; i++)
+				if (renderablesBuffer[i] is SpriteRenderable { IsDecoration: false, Alpha: > 0 } sprite)
+					batch.Sprites.Add((sprite, tint));
+		}
+
+		void DrawSilhouettes()
+		{
+			if (silhouetteBatches.Count == 0 || silhouetteBatches[0].Sprites.Count == 0)
+				return;
+
+			var renderer = Game.Renderer;
+			renderer.Flush();
+			byte reference = 1;
+			foreach (var batch in silhouetteBatches)
+			{
+				if (batch.Sprites.Count == 0)
+					break;
+
+				// Mark any visible part of this actor first. Its turret and hull cannot
+				// cast silhouettes on each other. Then tint only greater-depth fragments.
+				renderer.Context.SetSilhouettePass(SilhouettePass.MarkVisible, reference);
+				foreach (var item in batch.Sprites)
+					item.Sprite.Render(this);
+				renderer.Flush();
+				renderer.Context.SetSilhouettePass(SilhouettePass.DrawHidden, reference);
+				foreach (var item in batch.Sprites)
+					item.Sprite.Draw(this, item.Tint);
+				renderer.Flush();
+				reference = reference == 255 ? (byte)1 : (byte)(reference + 1);
+				batch.Bins.Clear();
+				batch.Sprites.Clear();
+			}
+
+			renderer.Context.SetSilhouettePass(SilhouettePass.Disabled, 0);
 		}
 
 		// PERF: Avoid LINQ.
@@ -292,6 +386,8 @@ namespace OpenRA.Graphics
 
 			for (var i = 0; i < preparedRenderables.Count; i++)
 				preparedRenderables[i].Render(this);
+
+			DrawSilhouettes();
 
 			if (enableDepthBuffer)
 				Game.Renderer.ClearDepthBuffer();

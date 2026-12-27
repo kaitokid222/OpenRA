@@ -165,10 +165,9 @@ namespace OpenRA.Mods.Common.Traits
 				var buildingValue = self.GetSellValue();
 
 				// The cost is the same regardless of the amount of people repairing
-				var hpToRepair = Math.Min(Info.RepairStep, health.MaxHP - health.HP);
+				var hpToRepair = Math.Min((long)Info.RepairStep * Damage.Scale, health.MaxMilliHP - health.MilliHP);
 
-				// Cast to long to avoid overflow when multiplying by the health
-				var cost = Math.Max(1, (int)((long)hpToRepair * Info.RepairPercent * buildingValue / (health.MaxHP * 100L)));
+				var cost = Math.Max(1, (int)((decimal)hpToRepair * Info.RepairPercent * buildingValue / (health.MaxMilliHP * 100)));
 
 				// TakeCash will return false if the player can't pay, and will stop him from contributing this Tick
 				var activePlayers = Repairers.Count(player => player.PlayerActor.Trait<PlayerResources>().TakeCash(cost, true));
@@ -185,7 +184,7 @@ namespace OpenRA.Mods.Common.Traits
 
 				// activePlayers won't cause IndexOutOfRange because we capped the max amount of players
 				// to the length of the array
-				self.InflictDamage(self, new Damage(-(hpToRepair * Info.RepairBonuses[activePlayers - 1] / 100), Info.RepairDamageTypes));
+				self.InflictDamage(self, Damage.FromMilli(-(hpToRepair * Info.RepairBonuses[activePlayers - 1] / 100), Info.RepairDamageTypes));
 
 				if (health.DamageState == DamageState.Undamaged)
 				{

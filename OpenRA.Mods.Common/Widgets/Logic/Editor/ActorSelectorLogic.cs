@@ -103,6 +103,7 @@ namespace OpenRA.Mods.Common.Widgets.Logic
 				var actorType = FluentProvider.GetMessage(ActorTypeTooltip, "actorType", a.Name);
 
 				var searchTerms = new List<string>() { a.Name };
+				searchTerms.AddRange(editorData.Categories.Select(CategoryLabel));
 				if (tooltip != null)
 				{
 					var actorName = FluentProvider.GetMessage(tooltip.Name);
@@ -158,6 +159,7 @@ namespace OpenRA.Mods.Common.Widgets.Logic
 			if (editor.CurrentBrush is EditorActorBrush brush)
 			{
 				var actor = brush.Preview;
+				option = WorldRenderer.World.WorldActor.Trait<EditorActorLayer>().PlacementOwner(actor.Info, option);
 				actor.Owner = option;
 				actor.ReplaceInit(new OwnerInit(option.Name));
 				actor.ReplaceInit(new FactionInit(option.Faction));
@@ -180,10 +182,11 @@ namespace OpenRA.Mods.Common.Widgets.Logic
 					continue;
 
 				var actor = a.Actor;
+				var owner = WorldRenderer.World.WorldActor.Trait<EditorActorLayer>().PlacementOwner(actor, selectedOwner);
 				var td = new TypeDictionary
 				{
-					new OwnerInit(selectedOwner.Name),
-					new FactionInit(selectedOwner.Faction)
+					new OwnerInit(owner.Name),
+					new FactionInit(owner.Faction)
 				};
 				foreach (var api in actor.TraitInfos<IActorPreviewInitInfo>())
 					foreach (var o in api.ActorPreviewInits(actor, ActorPreviewType.MapEditorSidebar))
@@ -193,7 +196,7 @@ namespace OpenRA.Mods.Common.Widgets.Logic
 				{
 					var item = ScrollItemWidget.Setup(ItemTemplate,
 						() => Editor.CurrentBrush is EditorActorBrush eab && eab.Preview.Info == actor,
-						() => Editor.SetBrush(new EditorActorBrush(Editor, actor, selectedOwner, WorldRenderer)));
+						() => Editor.SetBrush(new EditorActorBrush(Editor, actor, owner, WorldRenderer)));
 
 					var preview = item.Get<ActorPreviewWidget>("ACTOR_PREVIEW");
 					preview.SetPreview(actor, td);

@@ -9,6 +9,10 @@
  */
 #endregion
 
+using System.Collections.Generic;
+using OpenRA.Support;
+using OpenRA.Traits;
+
 namespace OpenRA.Mods.Common.Traits
 {
 	// Type tag for armor type bits
@@ -19,12 +23,34 @@ namespace OpenRA.Mods.Common.Traits
 	{
 		public readonly string Type = null;
 
+		[Desc("Points subtracted from each positive weapon hit after Versus and falloff. Minimum damage is half a point.")]
+		public readonly int Points = 0;
+
+		[ConsumedConditionReference]
+		[Desc("Additional armor points granted by conditions.")]
+		public readonly IntegerExpression Bonus = null;
+
+		public int PointsFor(IReadOnlyDictionary<string, int> variables) =>
+			(int)System.Math.Clamp((long)Points + (Bonus?.Evaluate(variables) ?? 0), 0, int.MaxValue);
+
 		public override object Create(ActorInitializer init) { return new Armor(this); }
 	}
 
-	public class Armor : ConditionalTrait<ArmorInfo>
+	public class Armor : ConditionalTrait<ArmorInfo>, ISync
 	{
+		[VerifySync]
+		public int Points { get; private set; }
+
 		public Armor(ArmorInfo info)
-			: base(info) { }
+			: base(info) { Points = info.Points; }
+
+		public override IEnumerable<VariableObserver> GetVariableObservers()
+		{
+			foreach (var observer in base.GetVariableObservers())
+				yield return observer;
+
+			if (Info.Bonus != null)
+				yield return new VariableObserver((_, variables) => Points = Info.PointsFor(variables), Info.Bonus.Variables);
+		}
 	}
 }

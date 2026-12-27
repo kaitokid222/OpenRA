@@ -124,6 +124,36 @@ namespace OpenRA.Graphics
 			}
 		}
 
+		// Animated interface text must not change the font's device scale or
+		// invalidate other widgets' cached glyphs.
+		public void DrawScaled(string text, Vector2 location, Color color, float scale)
+		{
+			if (color.A == 0 || scale <= 0)
+				return;
+
+			var opacity = color.A / 255f;
+			var tint = opacity * new Vector3(color.R / 255f, color.G / 255f, color.B / 255f);
+			var ratio = scale / deviceScale;
+			var start = location.X;
+			var x = start;
+			var y = location.Y + size * scale;
+			foreach (var ch in text)
+			{
+				if (ch == '\n')
+				{
+					x = start;
+					y += size * scale;
+					continue;
+				}
+
+				var glyph = glyphs[ch];
+				if (glyph.Sprite != null)
+					Game.Renderer.RgbaSpriteRenderer.DrawSprite(glyph.Sprite,
+						(new Vector2(x, y) + glyph.Offset.ToVector2() * ratio).AsVector3(), ratio, tint, opacity);
+				x += glyph.Advance * ratio;
+			}
+		}
+
 		public void DrawText(string text, Vector2 location, Color c, float angle)
 		{
 			// Offset from the baseline position to the top-left of the glyph for rendering

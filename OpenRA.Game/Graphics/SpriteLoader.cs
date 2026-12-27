@@ -52,6 +52,7 @@ namespace OpenRA.Graphics
 
 	public interface ISpriteLoader
 	{
+		bool SupportsParallelDecoding => false;
 		bool TryParseSprite(Stream s, string filename, out ISpriteFrame[] frames, out TypeDictionary metadata);
 	}
 

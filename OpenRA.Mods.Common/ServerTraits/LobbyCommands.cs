@@ -303,6 +303,9 @@ namespace OpenRA.Mods.Common.Server
 					return true;
 				}
 
+				if (state == Session.ClientState.Ready && !server.HasPackages(client))
+					return true;
+
 				client.State = state;
 				Log.Write("server", $"Player @{conn.EndPoint} is {client.State}");
 
@@ -372,7 +375,7 @@ namespace OpenRA.Mods.Common.Server
 					client.SpawnPoint = 0;
 
 				client.Slot = s;
-				S.SyncClientToPlayerReference(client, server.Map.Players.Players[s]);
+				server.SyncClientToPlayerReference(client, server.Map.Players.Players[s]);
 
 				if (!slot.LockColor)
 					client.PreferredColor = client.Color = SanitizePlayerColor(server, client.Color, client.Index, conn);
@@ -509,7 +512,7 @@ namespace OpenRA.Mods.Common.Server
 				var botInfo = server.Map.PlayerActorInfo.TraitInfos<IBotInfo>()
 					.FirstOrDefault(b => b.Type == botType);
 
-				if (botInfo == null)
+				if (botInfo == null || server.AvailableFactions(parts[0], botType).Length == 0)
 				{
 					server.SendFluentMessageTo(conn, InvalidBotType);
 					return true;
@@ -550,7 +553,7 @@ namespace OpenRA.Mods.Common.Server
 					bot.Bot = botType;
 				}
 
-				S.SyncClientToPlayerReference(bot, server.Map.Players.Players[parts[0]]);
+				server.SyncClientToPlayerReference(bot, server.Map.Players.Players[parts[0]]);
 				server.SyncLobbyClients();
 				server.SyncLobbySlots();
 
@@ -613,7 +616,6 @@ namespace OpenRA.Mods.Common.Server
 						//  - Players who now lack a slot are made observers
 						//  - Bots who now lack a slot are dropped
 						//  - Bots who are not defined in the map rules are dropped
-						var botTypes = server.Map.PlayerActorInfo.TraitInfos<IBotInfo>().Select(t => t.Type);
 						var slots = server.LobbyInfo.Slots.Keys.ToArray();
 						var i = 0;
 						foreach (var os in oldSlots)
@@ -627,9 +629,9 @@ namespace OpenRA.Mods.Common.Server
 							if (c.Slot != null)
 							{
 								// Remove Bot from slot if slot forbids bots
-								if (c.Bot != null && (!server.Map.Players.Players[c.Slot].AllowBots || !botTypes.Contains(c.Bot)))
+								if (c.Bot != null && server.AvailableFactions(c.Slot, c.Bot).Length == 0)
 									server.LobbyInfo.Clients.Remove(c);
-								S.SyncClientToPlayerReference(c, server.Map.Players.Players[c.Slot]);
+								server.SyncClientToPlayerReference(c, server.Map.Players.Players[c.Slot]);
 							}
 							else if (c.Bot != null)
 								server.LobbyInfo.Clients.Remove(c);
@@ -1028,12 +1030,11 @@ namespace OpenRA.Mods.Common.Server
 					return true;
 
 				// Map has disabled faction changes
-				if (server.LobbyInfo.Slots[targetClient.Slot].LockFaction)
+				if (targetClient.Slot == null || server.LobbyInfo.Slots[targetClient.Slot].LockFaction)
 					return true;
 
 				var faction = parts[1];
-				var isValidFaction = server.Map.WorldActorInfo.TraitInfos<FactionInfo>()
-					.Any(f => f.Selectable && f.InternalName == faction);
+				var isValidFaction = server.AvailableFactions(targetClient.Slot, targetClient.Bot).Contains(faction);
 
 				if (!isValidFaction)
 				{

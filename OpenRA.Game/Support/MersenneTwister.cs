@@ -32,6 +32,14 @@ namespace OpenRA.Support
 				mt[i] = 1812433253u * (mt[i - 1] ^ (mt[i - 1] >> 30)) + i;
 		}
 
+		internal void WriteState(System.IO.BinaryWriter writer)
+		{
+			writer.Write(index);
+			writer.Write(Last);
+			writer.Write(TotalCount);
+			writer.Write(System.Runtime.InteropServices.MemoryMarshal.AsBytes(mt.AsSpan()));
+		}
+
 		/// <summary>
 		/// Produces a random unsigned 32-bit integer.
 		/// </summary>

@@ -14,6 +14,7 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using OpenRA.FileSystem;
 
 namespace OpenRA.Graphics
@@ -32,6 +33,7 @@ namespace OpenRA.Graphics
 		readonly Dictionary<string, List<int>> reservationsByFilename = [];
 
 		readonly Dictionary<int, Sprite[]> resolvedSprites = [];
+		readonly Dictionary<string, Action<int, ISpriteFrame, Sprite>> packedCallbacks = [];
 
 		readonly Dictionary<int, (string Filename, MiniYamlNode.SourceLocation Location)> missingFiles = [];
 
@@ -59,6 +61,12 @@ namespace OpenRA.Graphics
 			return token;
 		}
 
+		// Observe the decoded source frame while it is still in memory, once per packed sprite.
+		public void OnSpritePacked(string filename, Action<int, ISpriteFrame, Sprite> callback)
+		{
+			packedCallbacks[filename] = packedCallbacks.GetValueOrDefault(filename) + callback;
+		}
+
 		static ISpriteFrame[] GetFrames(IReadOnlyFileSystem fileSystem, string filename, ISpriteLoader[] loaders)
 		{
 			if (!fileSystem.TryOpen(filename, out var stream))
@@ -79,6 +87,50 @@ namespace OpenRA.Graphics
 			return GetFrames(fileSystem, filename, loaders);
 		}
 
+		IEnumerable<(string Filename, ISpriteFrame[] Frames)> DecodeReservations(ModData modData)
+		{
+			// Keep package access, frame adjustments and packing on the main thread.
+			// Only independent decoders see the private, in-memory streams.
+			var limit = Math.Min(4, Environment.ProcessorCount);
+			if (limit < 2 || modData.Progress == null || loaders.Length != 1 || !loaders[0].SupportsParallelDecoding)
+			{
+				foreach (var filename in reservationsByFilename.Keys)
+					yield return (filename, GetFrames(fileSystem, filename, loaders));
+
+				yield break;
+			}
+
+			var loader = loaders[0];
+			var pending = new Queue<Task<(string, ISpriteFrame[])>>();
+			(string, ISpriteFrame[]) Next()
+			{
+				var task = pending.Dequeue();
+				while (!task.IsCompleted && Task.WaitAny([task], 60) < 0)
+					modData.LoadScreen.Display();
+
+				return task.GetAwaiter().GetResult();
+			}
+
+			foreach (var filename in reservationsByFilename.Keys)
+			{
+				var bytes = fileSystem.TryOpen(filename, out var stream) ? stream.ReadAllBytes() : null;
+				pending.Enqueue(Task.Run(() =>
+				{
+					if (bytes == null)
+						return (filename, null);
+
+					using var input = new MemoryStream(bytes, false);
+					return (filename, loader.TryParseSprite(input, filename, out var frames, out _) ? frames : null);
+				}));
+
+				if (pending.Count == limit)
+					yield return Next();
+			}
+
+			while (pending.Count > 0)
+				yield return Next();
+		}
+
 		public void LoadReservations(ModData modData)
 		{
 			var pendingResolve = new List<(
@@ -88,11 +140,16 @@ namespace OpenRA.Graphics
 				AdjustFrame AdjustFrame,
 				ISpriteFrame Frame,
 				Sprite[] SpritesForToken)>();
-			foreach (var (filename, tokens) in reservationsByFilename)
+			var decoded = 0;
+			modData.Progress?.Report(LoadStage.Decode, 0, reservationsByFilename.Count);
+			foreach (var (filename, loadedFrames) in DecodeReservations(modData))
 			{
-				modData.LoadScreen?.Display();
-				var loadedFrames = GetFrames(fileSystem, filename, loaders);
-				foreach (var token in tokens)
+				if (modData.Progress is { } decoding)
+					decoding.Report(LoadStage.Decode, ++decoded, reservationsByFilename.Count);
+				else
+					modData.LoadScreen?.Display();
+
+				foreach (var token in reservationsByFilename[filename])
 				{
 					if (spriteReservations.TryGetValue(token, out var rs))
 					{
@@ -140,6 +197,7 @@ namespace OpenRA.Graphics
 				bool Premultiplied,
 				AdjustFrame AdjustFrame),
 				Sprite>(pendingResolve.Count);
+			var packed = 0;
 			foreach (var (filename, frameIndex, premultiplied, adjustFrame, frame, spritesForToken) in orderedPendingResolve)
 			{
 				// Premultiplied and non-premultiplied sprites must be cached separately
@@ -149,14 +207,28 @@ namespace OpenRA.Graphics
 					_ =>
 					{
 						var sheetBuilder = SheetBuilders[SheetBuilder.FrameTypeToSheetType(frame.Type)];
-						return sheetBuilder.Add(frame, premultiplied);
+						var sprite = sheetBuilder.Add(frame, premultiplied);
+						if (packedCallbacks.TryGetValue(filename, out var callback))
+							callback(frameIndex, frame, sprite);
+
+						return sprite;
 					});
 
-				modData.LoadScreen?.Display();
+				if (modData.Progress is { } packing)
+					packing.Report(LoadStage.Pack, ++packed, pendingResolve.Count);
+				else
+					modData.LoadScreen?.Display();
 			}
 
+			packedCallbacks.Clear();
 			foreach (var sb in SheetBuilders.Values)
 				sb.Current?.ReleaseBuffer();
+
+			// Full-colour PNG sheets use premultiplied alpha and padded regions.
+			// Never interpolate palette indices or headless utility data.
+			if (Game.Renderer != null && modData.GetOrCreate<MapGrid>().HighResolutionWorld)
+				foreach (var sheet in SheetBuilders[SheetType.BGRA].AllSheets)
+					sheet.GetTexture().ScaleFilter = TextureScaleFilter.Linear;
 		}
 
 		public Sprite[] ResolveSprites(int token)
@@ -164,7 +236,8 @@ namespace OpenRA.Graphics
 			if (!resolvedSprites.Remove(token, out var resolved))
 				throw new InvalidOperationException($"{nameof(token)} {token} has either already been resolved, or was never reserved via {nameof(ReserveSprites)}");
 
-			resolvedSprites.TrimExcess();
+			if (resolvedSprites.Count == 0)
+				resolvedSprites.TrimExcess();
 
 			if (missingFiles.TryGetValue(token, out var r))
 				throw new FileNotFoundException($"{r.Location}: {r.Filename} not found", r.Filename);

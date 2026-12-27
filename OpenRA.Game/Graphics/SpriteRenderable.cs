@@ -25,7 +25,7 @@ namespace OpenRA.Graphics
 		readonly WAngle rotation = WAngle.Zero;
 
 		public SpriteRenderable(Sprite sprite, WPos pos, WVec offset, int zOffset, PaletteReference palette, float scale, float alpha,
-			Vector3 tint, TintModifiers tintModifiers, bool isDecoration, WAngle rotation)
+			Vector3 tint, TintModifiers tintModifiers, bool isDecoration, WAngle rotation, int actorDepthLayer = 0)
 		{
 			this.sprite = sprite;
 			this.pos = pos;
@@ -36,6 +36,7 @@ namespace OpenRA.Graphics
 			this.rotation = rotation;
 			Tint = tint;
 			IsDecoration = isDecoration;
+			ActorDepthLayer = actorDepthLayer;
 			TintModifiers = tintModifiers;
 			Alpha = alpha;
 
@@ -55,6 +56,7 @@ namespace OpenRA.Graphics
 		public PaletteReference Palette { get; }
 		public int ZOffset { get; }
 		public bool IsDecoration { get; }
+		public int ActorDepthLayer { get; }
 
 		public float Alpha { get; }
 		public Vector3 Tint { get; }
@@ -62,32 +64,32 @@ namespace OpenRA.Graphics
 
 		public IPalettedRenderable WithPalette(PaletteReference newPalette)
 		{
-			return new SpriteRenderable(sprite, pos, Offset, ZOffset, newPalette, scale, Alpha, Tint, TintModifiers, IsDecoration, rotation);
+			return new SpriteRenderable(sprite, pos, Offset, ZOffset, newPalette, scale, Alpha, Tint, TintModifiers, IsDecoration, rotation, ActorDepthLayer);
 		}
 
 		public IRenderable WithZOffset(int newOffset)
 		{
-			return new SpriteRenderable(sprite, pos, Offset, newOffset, Palette, scale, Alpha, Tint, TintModifiers, IsDecoration, rotation);
+			return new SpriteRenderable(sprite, pos, Offset, newOffset, Palette, scale, Alpha, Tint, TintModifiers, IsDecoration, rotation, ActorDepthLayer);
 		}
 
 		public IRenderable OffsetBy(in WVec vec)
 		{
-			return new SpriteRenderable(sprite, pos + vec, Offset, ZOffset, Palette, scale, Alpha, Tint, TintModifiers, IsDecoration, rotation);
+			return new SpriteRenderable(sprite, pos + vec, Offset, ZOffset, Palette, scale, Alpha, Tint, TintModifiers, IsDecoration, rotation, ActorDepthLayer);
 		}
 
 		public IRenderable AsDecoration()
 		{
-			return new SpriteRenderable(sprite, pos, Offset, ZOffset, Palette, scale, Alpha, Tint, TintModifiers, true, rotation);
+			return new SpriteRenderable(sprite, pos, Offset, ZOffset, Palette, scale, Alpha, Tint, TintModifiers, true, rotation, ActorDepthLayer);
 		}
 
 		public IModifyableRenderable WithAlpha(float newAlpha)
 		{
-			return new SpriteRenderable(sprite, pos, Offset, ZOffset, Palette, scale, newAlpha, Tint, TintModifiers, IsDecoration, rotation);
+			return new SpriteRenderable(sprite, pos, Offset, ZOffset, Palette, scale, newAlpha, Tint, TintModifiers, IsDecoration, rotation, ActorDepthLayer);
 		}
 
 		public IModifyableRenderable WithTint(in Vector3 newTint, TintModifiers newTintModifiers)
 		{
-			return new SpriteRenderable(sprite, pos, Offset, ZOffset, Palette, scale, Alpha, newTint, newTintModifiers, IsDecoration, rotation);
+			return new SpriteRenderable(sprite, pos, Offset, ZOffset, Palette, scale, Alpha, newTint, newTintModifiers, IsDecoration, rotation, ActorDepthLayer);
 		}
 
 		Vector3 ScreenPosition(WorldRenderer wr)
@@ -97,7 +99,9 @@ namespace OpenRA.Graphics
 		}
 
 		public IFinalizedRenderable PrepareRender(WorldRenderer wr) { return this; }
-		public void Render(WorldRenderer wr)
+		public void Render(WorldRenderer wr) => Draw(wr, null);
+
+		internal void Draw(WorldRenderer wr, Vector3? silhouette)
 		{
 			var wsr = Game.Renderer.WorldSpriteRenderer;
 			var t = Alpha * Tint;
@@ -106,10 +110,34 @@ namespace OpenRA.Graphics
 
 			// Shader interprets negative alpha as a flag to use the tint colour directly instead of multiplying the sprite colour
 			var a = Alpha;
-			if ((TintModifiers & TintModifiers.ReplaceColor) != 0)
+			if ((TintModifiers & TintModifiers.HighlightEdges) != 0)
+				a = -2f - Alpha;
+			else if ((TintModifiers & TintModifiers.ReplaceColor) != 0)
 				a *= -1;
 
-			wsr.DrawSprite(sprite, Palette, ScreenPosition(wr), scale, t, a, rotation.RendererRadians());
+			if (silhouette.HasValue)
+			{
+				a = -.22f * Alpha;
+				t = -a * silhouette.Value;
+			}
+
+			var origin = ScreenPosition(wr);
+			if (wr.ActorOcclusion && !IsDecoration && sprite is not SpriteWithSecondaryData)
+			{
+				// A shared sloping plane is above the terrain across the footprint. At a
+				// given pixel its depth increases with the actor's foot position. Keep
+				// the same slope for attachments but separate their depth values. Even
+				// coplanar quads round differently as the GPU interpolates each one.
+				var foot = wr.Screen3DPosition(pos);
+				var corner = origin + scale * sprite.Offset;
+				var z = foot.Z + .75f * (corner.Y - foot.Y) + wr.TileSize.Height
+					+ .0002f * foot.X + .125f * ActorDepthLayer;
+				var size = scale * sprite.Size;
+				wsr.DrawActorSprite(sprite, Palette, new Vector3(corner.X, corner.Y, z),
+					new Vector3(size.X, size.Y, .75f * size.Y), t, a, rotation.RendererRadians());
+			}
+			else
+				wsr.DrawSprite(sprite, Palette, origin, scale, t, a, rotation.RendererRadians());
 		}
 
 		public void RenderDebugGeometry(WorldRenderer wr)
@@ -125,8 +153,8 @@ namespace OpenRA.Graphics
 
 		public Rectangle ScreenBounds(WorldRenderer wr)
 		{
-			var screenOffset = ScreenPosition(wr) + sprite.Offset;
-			return Util.BoundingRectangle(screenOffset, sprite.Size, rotation.RendererRadians());
+			var screenOffset = ScreenPosition(wr) + scale * sprite.Offset;
+			return Util.BoundingRectangle(screenOffset, scale * sprite.Size, rotation.RendererRadians());
 		}
 	}
 }

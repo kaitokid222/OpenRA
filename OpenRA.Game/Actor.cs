@@ -106,12 +106,14 @@ namespace OpenRA
 		readonly Dictionary<string, int> conditionCache = [];
 
 		/// <summary>Read-only version of conditionCache that is passed to IConditionConsumers.</summary>
-		readonly IReadOnlyDictionary<string, int> readOnlyConditionCache;
+		public IReadOnlyDictionary<string, int> ConditionValues { get; }
 
 		internal SyncHash[] SyncHashes { get; }
 
 		readonly IFacing facing;
 		readonly IHealth health;
+		readonly IActorStasis stasis;
+		public bool IsInStasis => stasis?.Frozen == true;
 		readonly IResolveOrder[] resolveOrders;
 		readonly IRenderModifier[] renderModifiers;
 		readonly IRender[] renders;
@@ -137,7 +139,7 @@ namespace OpenRA
 
 			var init = new ActorInitializer(this, initDict);
 
-			readOnlyConditionCache = new ReadOnlyDictionary<string, int>(conditionCache);
+			ConditionValues = new ReadOnlyDictionary<string, int>(conditionCache);
 
 			World = world;
 			ActorID = world.NextAID();
@@ -152,7 +154,7 @@ namespace OpenRA
 				if (!world.Map.Rules.Actors.ContainsKey(name))
 					throw new NotImplementedException("No rules definition for unit " + name);
 
-				Info = world.Map.Rules.Actors[name];
+				Info = world.Map.Rules.Actors[name].WithInits(initDict);
 
 				var resolveOrdersList = new List<IResolveOrder>();
 				var renderModifiersList = new List<IRenderModifier>();
@@ -180,6 +182,7 @@ namespace OpenRA
 					{ if (trait is IEffectiveOwner t) EffectiveOwner = t; }
 					{ if (trait is IFacing t) facing = t; }
 					{ if (trait is IHealth t) health = t; }
+					{ if (trait is IActorStasis t) stasis = t; }
 					{ if (trait is IResolveOrder t) resolveOrdersList.Add(t); }
 					{ if (trait is IRenderModifier t) renderModifiersList.Add(t); }
 					{ if (trait is IRender t) rendersList.Add(t); }
@@ -239,7 +242,7 @@ namespace OpenRA
 
 			// Update all traits with their initial condition state
 			foreach (var notify in allObserverNotifiers)
-				notify(this, readOnlyConditionCache);
+				notify(this, ConditionValues);
 
 			// TODO: Other traits may need initialization after being notified of initial condition state.
 
@@ -271,6 +274,9 @@ namespace OpenRA
 
 		public void Tick()
 		{
+			if (IsInStasis)
+				return;
+
 			var wasIdle = IsIdle;
 			CurrentActivity = ActivityUtils.RunActivity(this, CurrentActivity);
 
@@ -361,6 +367,9 @@ namespace OpenRA
 			if (!created)
 				throw new InvalidOperationException("An activity was queued before the actor was created. Queue it inside the INotifyCreated.Created callback instead.");
 
+			if (IsInStasis)
+				return;
+
 			if (CurrentActivity == null)
 				CurrentActivity = nextActivity;
 			else
@@ -369,7 +378,8 @@ namespace OpenRA
 
 		public void CancelActivity()
 		{
-			CurrentActivity?.Cancel(this);
+			if (!IsInStasis)
+				CurrentActivity?.Cancel(this);
 		}
 
 		public override int GetHashCode()
@@ -445,6 +455,9 @@ namespace OpenRA
 
 		public void ResolveOrder(Order order)
 		{
+			if (IsInStasis)
+				return;
+
 			foreach (var r in resolveOrders)
 				r.ResolveOrder(this, order);
 		}
@@ -529,6 +542,9 @@ namespace OpenRA
 
 		public BitSet<TargetableType> GetEnabledTargetTypes()
 		{
+			if (IsInStasis)
+				return default;
+
 			// PERF: Avoid LINQ.
 			var targetTypes = default(BitSet<TargetableType>);
 			foreach (var targetable in Targetables)
@@ -539,6 +555,9 @@ namespace OpenRA
 
 		public bool IsTargetableBy(Actor byActor)
 		{
+			if (IsInStasis)
+				return false;
+
 			// PERF: Avoid LINQ.
 			foreach (var targetable in Targetables)
 				if (targetable.TargetableBy(this, byActor))
@@ -572,7 +591,7 @@ namespace OpenRA
 			// These notifications will be processed after INotifyCreated.Created.
 			if (created)
 				foreach (var notify in conditionState.Notifiers)
-					notify(this, readOnlyConditionCache);
+					notify(this, ConditionValues);
 		}
 
 		/// <summary>
@@ -582,13 +601,25 @@ namespace OpenRA
 		/// <returns>The token that is used to revoke this condition.</returns>
 		public int GrantCondition(string condition)
 		{
-			if (string.IsNullOrEmpty(condition))
-				return InvalidConditionToken;
+			GrantCondition(condition, out var token);
+			return token;
+		}
 
-			var token = nextConditionToken++;
+		/// <summary>
+		/// Publish the token before notifying observers. A caller that stores
+		/// it in a field can then revoke it from a synchronous notification.
+		/// </summary>
+		public void GrantCondition(string condition, out int token)
+		{
+			if (string.IsNullOrEmpty(condition))
+			{
+				token = InvalidConditionToken;
+				return;
+			}
+
+			token = nextConditionToken++;
 			conditionTokens.Add(token, condition);
 			UpdateConditionState(condition, token, false);
-			return token;
 		}
 
 		/// <summary>

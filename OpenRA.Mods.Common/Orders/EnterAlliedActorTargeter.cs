@@ -20,20 +20,23 @@ namespace OpenRA.Mods.Common.Orders
 		readonly string enterBlockedCursor;
 		readonly Func<Actor, TargetModifiers, bool> canTarget;
 		readonly Func<Actor, bool> useEnterCursor;
+		readonly Func<Actor, Actor, bool> canEnterOtherOwner;
 
 		public EnterAlliedActorTargeter(string order, int priority, string enterCursor, string enterBlockedCursor,
-			Func<Actor, TargetModifiers, bool> canTarget, Func<Actor, bool> useEnterCursor)
+			Func<Actor, TargetModifiers, bool> canTarget, Func<Actor, bool> useEnterCursor, Func<Actor, Actor, bool> canEnterOtherOwner = null)
 			: base(order, priority, enterCursor, false, true)
 		{
 			this.enterCursor = enterCursor;
 			this.enterBlockedCursor = enterBlockedCursor;
 			this.canTarget = canTarget;
 			this.useEnterCursor = useEnterCursor;
+			this.canEnterOtherOwner = canEnterOtherOwner;
 		}
 
 		public override bool CanTargetActor(Actor self, Actor target, TargetModifiers modifiers, ref string cursor)
 		{
-			if (!self.Owner.IsAlliedWith(target.Owner) || !target.Info.HasTraitInfo<T>() || !canTarget(target, modifiers))
+			if (!target.Info.HasTraitInfo<T>() || (!self.Owner.IsAlliedWith(target.Owner) && canEnterOtherOwner?.Invoke(self, target) != true)
+				|| !canTarget(target, modifiers))
 				return false;
 
 			cursor = useEnterCursor(target) ? enterCursor : enterBlockedCursor;

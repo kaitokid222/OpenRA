@@ -32,10 +32,21 @@ namespace OpenRA
 		/// You can remove inherited traits by adding a - in front of them as in -TraitName: to inherit everything, but this trait.
 		/// </summary>
 		public readonly string Name;
+		public ActorInfo WithInits(TypeDictionary inits)
+		{
+			var result = this;
+			foreach (var variant in inits.WithInterface<IActorInfoVariantInit>())
+				result = variant.Resolve(result);
+			return result;
+		}
+
 		readonly TypeDictionary traits = [];
 		TraitInfo[] constructOrderCache = null;
 
 		public ActorInfo(ObjectCreator creator, string name, MiniYaml node)
+			: this(creator, name, node, null) { }
+
+		internal ActorInfo(ObjectCreator creator, string name, MiniYaml node, IRulesetCatalog catalog)
 		{
 			try
 			{
@@ -56,6 +67,11 @@ namespace OpenRA
 						throw new YamlException(e.Message);
 					}
 				}
+
+				// Resolve catalog-provided traits before sealing the type index.
+				if (catalog != null)
+					foreach (var binding in catalog.PrepareActor(this))
+						traits.Add(binding);
 
 				traits.TrimExcess();
 			}

@@ -33,6 +33,8 @@ namespace OpenRA.Mods.Common.SpriteLoaders
 
 	public class PngSheetLoader : ISpriteLoader
 	{
+		public bool SupportsParallelDecoding => true;
+
 		sealed class PngSheetFrame : ISpriteFrame
 		{
 			public SpriteFrameType Type { get; set; }

@@ -154,6 +154,8 @@ namespace OpenRA.Mods.Common.Activities
 			return true;
 		}
 
+		public override Target GetOrderTarget(Actor self) => useLastVisibleTarget ? lastVisibleTarget : target;
+
 		public override IEnumerable<TargetLineNode> TargetLineNodes(Actor self)
 		{
 			if (targetLineColor != null)

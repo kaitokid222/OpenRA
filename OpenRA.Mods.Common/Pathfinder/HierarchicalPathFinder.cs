@@ -129,6 +129,8 @@ namespace OpenRA.Mods.Common.Pathfinder
 		/// If unequal, no path is possible.
 		/// </summary>
 		readonly Dictionary<CPos, uint> abstractDomains;
+		readonly HashSet<CPos> domainCells = [];
+		readonly Stack<CPos> domainFrontier = new();
 
 		/// <summary>
 		/// Knows about the abstract nodes within a grid. Can map a local cell to its abstract node.
@@ -929,6 +931,68 @@ namespace OpenRA.Mods.Common.Pathfinder
 			}
 		}
 
+		// One Dijkstra traversal of the region graph serves all candidates.
+		// Regions on the same side of an obstacle can share almost all the work.
+		internal Func<CPos, int?> EstimateDistances(CPos origin, bool inReverse)
+		{
+			if (costEstimator == null || !world.Map.Contains(origin))
+				return _ => null;
+
+			RebuildDirtyGrids();
+			var start = AbstractCellForLocalCell(origin);
+			if (start == null && inReverse)
+				return _ => null;
+
+			var costs = new Dictionary<CPos, int>(abstractGraph.Count);
+			var frontier = new PriorityQueue<CPos, int>();
+			if (start.HasValue)
+			{
+				costs.Add(start.Value, 0);
+				frontier.Enqueue(start.Value, 0);
+			}
+			else
+			{
+				// As in PathExists, a unit may leave an otherwise blocked source.
+				foreach (var dir in CVec.Directions)
+				{
+					var adjacent = origin + dir;
+					if (MovementAllowedBetweenCells(origin, adjacent) && AbstractCellForLocalCell(adjacent) is CPos cell &&
+						costs.TryAdd(cell, 0))
+						frontier.Enqueue(cell, 0);
+				}
+			}
+
+			while (frontier.TryDequeue(out var node, out var cost))
+			{
+				if (cost > costs[node] || !abstractGraph.TryGetValue(node, out var edges))
+					continue;
+
+				foreach (var edge in edges)
+				{
+					var next = cost + edge.Cost;
+					if (costs.TryGetValue(edge.Destination, out var old) && old <= next)
+						continue;
+
+					costs[edge.Destination] = next;
+					frontier.Enqueue(edge.Destination, next);
+				}
+			}
+
+			var cellCost = Math.Max(1, costEstimator(default, new CPos(1, 0)));
+			var cellLength = world.Map.Offset(new CVec(1, 0), 0).Length;
+			return target =>
+			{
+				if (!world.Map.Contains(target) || AbstractCellForLocalCell(target) is not CPos end ||
+					!costs.TryGetValue(end, out var total))
+					return null;
+
+				// Add the regional detour to the direct distance between actual
+				// endpoints so neighbouring cells don't all have the same score.
+				var detour = Math.Max(0, total - costEstimator(start ?? origin, end));
+				return (int)((long)(costEstimator(origin, target) + detour) * cellLength / cellCost);
+			};
+		}
+
 		/// <summary>
 		/// Determines if a path exists between source and target.
 		/// When <see cref="BlockedByActor.None"/> was given, only terrain is taken into account,
@@ -1062,31 +1126,28 @@ namespace OpenRA.Mods.Common.Pathfinder
 			if (abstractDomains.Count != 0)
 				return;
 
-			List<GraphConnection> AbstractEdge(CPos abstractCell)
-			{
-				if (abstractGraph.TryGetValue(abstractCell, out var abstractEdge))
-					return abstractEdge;
-				return null;
-			}
-
-			// As in BuildGrid, flood fill the search graph until all disjoint domains are discovered.
+			// Only reachability matters here. Flood fill directly, without running a
+			// weighted path search (and allocating a priority queue) for each island.
 			var domain = 0u;
-			var abstractCells = new HashSet<CPos>(abstractGraph.Count);
+			domainCells.Clear();
 			foreach (var grid in gridInfos)
-				grid.CopyAbstractCellsInto(abstractCells);
-			while (abstractCells.Count > 0)
+				grid.CopyAbstractCellsInto(domainCells);
+			foreach (var start in domainCells)
 			{
-				var searchCell = abstractCells.First();
-				var search = PathSearch.ToTargetCellOverGraph(
-					AbstractEdge,
-					locomotor,
-					searchCell,
-					searchCell,
-					abstractGraph.Count / 8);
-				var searched = search.ExpandAll();
-				foreach (var abstractCell in searched)
-					abstractDomains.Add(abstractCell, domain);
-				abstractCells.ExceptWith(searched);
+				if (!abstractDomains.TryAdd(start, domain))
+					continue;
+
+				domainFrontier.Push(start);
+				while (domainFrontier.TryPop(out var cell))
+				{
+					if (!abstractGraph.TryGetValue(cell, out var edges))
+						continue;
+
+					foreach (var edge in edges)
+						if (abstractDomains.TryAdd(edge.Destination, domain))
+							domainFrontier.Push(edge.Destination);
+				}
+
 				domain++;
 			}
 		}
@@ -1132,6 +1193,9 @@ namespace OpenRA.Mods.Common.Pathfinder
 		{
 			var nodeForCostLookup = new Dictionary<CPos, CPos>(estimatedSearchSize);
 			var graph = (SparsePathGraph)abstractSearch.Graph;
+			CPos? lastCell = null;
+			var lastNode = default(CPos);
+			var lastCost = 0;
 			return (cell, knownAccessible) =>
 			{
 				// When dealing with an unreachable source cell, the path search will check adjacent locations.
@@ -1180,6 +1244,12 @@ namespace OpenRA.Mods.Common.Pathfinder
 				}
 
 				var abstractCell = maybeAbstractCell.Value;
+
+				// Consecutive neighbours are usually in the same abstract region.
+				// Closed nodes cannot change during this search.
+				if (abstractCell == lastCell)
+					return lastCost + costEstimator(cell, lastNode);
+
 				var info = graph[abstractCell];
 
 				// Expand the abstract search only if we have yet to get a route to the abstract cell.
@@ -1209,8 +1279,10 @@ namespace OpenRA.Mods.Common.Pathfinder
 					nodeForCostLookup.Add(abstractNode, abstractNodeForCost);
 				}
 
-				var cost = graph[abstractNodeForCost].CostSoFar + costEstimator(cell, abstractNodeForCost);
-				return cost;
+				lastCell = abstractCell;
+				lastNode = abstractNodeForCost;
+				lastCost = graph[abstractNodeForCost].CostSoFar;
+				return lastCost + costEstimator(cell, lastNode);
 			};
 		}
 

@@ -78,10 +78,12 @@ namespace OpenRA.Mods.Common.Widgets
 
 		Rectangle mapRect;
 		float previewScale = 0;
+		readonly float verticalScale;
 		Sprite minimap;
 
 		public MapPreviewWidget()
 		{
+			verticalScale = Game.ModData.GetOrCreate<MapGrid>().MinimapVerticalScale;
 			tooltipContainer = Exts.Lazy(() => Ui.Root.Get<TooltipContainerWidget>(TooltipContainer));
 
 			spawnClaimed = ChromeProvider.GetImage("lobby-bits", "spawn-claimed");
@@ -97,12 +99,14 @@ namespace OpenRA.Mods.Common.Widgets
 			: base(other)
 		{
 			Preview = other.Preview;
+			verticalScale = other.verticalScale;
 
 			IgnoreMouseInput = other.IgnoreMouseInput;
 			ShowSpawnPoints = other.ShowSpawnPoints;
 			TooltipTemplate = other.TooltipTemplate;
 			TooltipContainer = other.TooltipContainer;
 			SpawnOccupants = other.SpawnOccupants;
+			spawnDisabled = other.spawnDisabled;
 
 			tooltipContainer = Exts.Lazy(() => Ui.Root.Get<TooltipContainerWidget>(TooltipContainer));
 
@@ -149,12 +153,9 @@ namespace OpenRA.Mods.Common.Widgets
 			var preview = Preview();
 			var point = cell.ToMPos(gridType);
 			var cellWidth = gridType == MapGridType.RectangularIsometric ? 2 : 1;
-			var dx = (int)(previewScale * cellWidth * (point.U - preview.Bounds.Left));
-			var dy = (int)(previewScale * (point.V - preview.Bounds.Top));
-
-			// Odd rows are shifted right by 1px
-			if ((point.V & 1) == 1)
-				dx++;
+			var stagger = cellWidth == 2 ? point.V & 1 : 0;
+			var dx = (int)(previewScale * (cellWidth * (point.U - preview.Bounds.Left) + stagger));
+			var dy = (int)(previewScale * verticalScale * (point.V - preview.Bounds.Top));
 
 			return new int2(mapRect.X + dx, mapRect.Y + dy);
 		}
@@ -172,9 +173,9 @@ namespace OpenRA.Mods.Common.Widgets
 				return;
 
 			// Update map rect
-			previewScale = Math.Min(RenderBounds.Width / minimap.Size.X, RenderBounds.Height / minimap.Size.Y);
+			previewScale = Math.Min(RenderBounds.Width / minimap.Size.X, RenderBounds.Height / (minimap.Size.Y * verticalScale));
 			var w = (int)(previewScale * minimap.Size.X);
-			var h = (int)(previewScale * minimap.Size.Y);
+			var h = (int)(previewScale * minimap.Size.Y * verticalScale);
 			var x = RenderBounds.X + (RenderBounds.Width - w) / 2;
 			var y = RenderBounds.Y + (RenderBounds.Height - h) / 2;
 			mapRect = new Rectangle(x, y, w, h);

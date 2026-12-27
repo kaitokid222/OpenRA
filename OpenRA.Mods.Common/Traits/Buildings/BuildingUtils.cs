@@ -11,11 +11,17 @@
 
 using System.Collections.Generic;
 using System.Linq;
+using OpenRA.Traits;
 
 namespace OpenRA.Mods.Common.Traits
 {
+	// Terrain tools can apply individual cells without occupying the rest of the footprint.
+	public interface IPartialBuildingFootprintInfo : ITraitInfoInterface { }
+
 	public static class BuildingUtils
 	{
+		static readonly CVec[] LineDirections = [new(1, 0), new(0, 1), new(-1, 0), new(0, -1)];
+
 		public static bool IsCellBuildable(this World world, CPos cell, ActorInfo ai, BuildingInfo bi, Actor toIgnore = null)
 		{
 			if (!world.Map.Contains(cell))
@@ -84,55 +90,40 @@ namespace OpenRA.Mods.Common.Traits
 			if (bi.AllowInvalidPlacement)
 				return true;
 
-			return bi.Tiles(cell).All(t => world.Map.Contains(t) && world.IsCellBuildable(t, ai, bi, toIgnore));
+			bool CanPlace(CPos t) => world.IsCellBuildable(t, ai, bi, toIgnore);
+			return bi is IPartialBuildingFootprintInfo ? bi.Tiles(cell).Any(CanPlace) : bi.Tiles(cell).All(CanPlace);
 		}
 
 		public static IEnumerable<(CPos Cell, Actor Actor)> GetLineBuildCells(World world, CPos cell, ActorInfo ai, BuildingInfo bi, Player owner)
 		{
 			var lbi = ai.TraitInfo<LineBuildInfo>();
-			var topLeft = cell; // 1x1 assumption!
+			var segment = string.IsNullOrEmpty(lbi.SegmentType) ? ai : world.Map.Rules.Actors[lbi.SegmentType];
+			var building = segment.TraitInfo<BuildingInfo>();
 
-			if (world.IsCellBuildable(topLeft, ai, bi))
-				yield return (topLeft, null);
+			if (world.CanPlaceBuilding(cell, ai, bi, null))
+				yield return (cell, null);
 
-			// Start at place location, search outwards
-			// TODO: First make it work, then make it nice
-			var vecs = new[] { new CVec(1, 0), new CVec(0, 1), new CVec(-1, 0), new CVec(0, -1) };
-			int[] dirs = [0, 0, 0, 0];
-			Actor[] connectors = [null, null, null, null];
-
-			for (var d = 0; d < 4; d++)
+			foreach (var direction in LineDirections)
 			{
-				for (var i = 1; i < lbi.Range; i++)
+				for (var distance = 1; distance < lbi.Range; distance++)
 				{
-					if (dirs[d] != 0)
+					var candidate = cell + distance * direction;
+					if (!world.Map.Contains(candidate) || !owner.Shroud.IsExplored(candidate))
+						break;
+
+					if (world.IsCellBuildable(candidate, segment, building))
 						continue;
 
-					var segmentInfo = ai;
-					var segmentBuildingInfo = bi;
-					if (!string.IsNullOrEmpty(lbi.SegmentType))
-					{
-						segmentInfo = world.Map.Rules.Actors[lbi.SegmentType];
-						segmentBuildingInfo = segmentInfo.TraitInfo<BuildingInfo>();
-					}
+					var node = world.ActorMap.GetActorsAt(candidate).FirstOrDefault(a =>
+						(!lbi.RequireOwnedNodes || a.Owner == owner) && a.Info.TraitInfos<LineBuildNodeInfo>()
+							.Any(info => info.Types.Overlaps(lbi.NodeTypes) && info.Connections.Contains(direction)));
+					if (node != null && Enumerable.Range(1, distance - 1).All(i =>
+						building.IsCloseEnoughToBase(world, owner, segment, cell + i * direction)))
+						for (var i = 1; i < distance; i++)
+							yield return (cell + i * direction, node);
 
-					// Continue the search if the cell is empty or not visible
-					var c = topLeft + i * vecs[d];
-					if (world.IsCellBuildable(c, segmentInfo, segmentBuildingInfo) || !owner.Shroud.IsExplored(c))
-						continue;
-
-					// Cell contains an actor. Is it the type we want?
-					connectors[d] = world.ActorMap.GetActorsAt(c)
-						.FirstOrDefault(a => a.Info.TraitInfos<LineBuildNodeInfo>()
-							.Any(info => info.Types.Overlaps(lbi.NodeTypes) && info.Connections.Contains(vecs[d])));
-
-					dirs[d] = connectors[d] != null ? i : -1;
+					break;
 				}
-
-				// Place intermediate-line sections
-				if (dirs[d] > 0)
-					for (var i = 1; i < dirs[d]; i++)
-						yield return (topLeft + i * vecs[d], connectors[d]);
 			}
 		}
 	}

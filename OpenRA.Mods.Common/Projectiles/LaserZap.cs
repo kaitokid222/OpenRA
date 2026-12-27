@@ -114,7 +114,9 @@ namespace OpenRA.Mods.Common.Projectiles
 		readonly Color color;
 		readonly Color secondaryColor;
 		readonly bool hasLaunchEffect;
+		[VerifySync]
 		int ticks;
+		[VerifySync]
 		int interval;
 		bool showHitAnim;
 
@@ -187,7 +189,10 @@ namespace OpenRA.Mods.Common.Projectiles
 			}
 
 			if (++ticks >= info.Duration && !showHitAnim)
+			{
+				args.Observer?.Ended();
 				world.AddFrameEndTask(w => w.Remove(this));
+			}
 		}
 
 		public IEnumerable<IRenderable> Render(WorldRenderer wr)

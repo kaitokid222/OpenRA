@@ -25,7 +25,7 @@ namespace OpenRA.Mods.Common.Traits.Render
 	}
 
 	[Desc("Render trait for actors that change sprites if neighbors with the same trait are present.")]
-	sealed class WithWallSpriteBodyInfo : WithSpriteBodyInfo, IWallConnectorInfo, Requires<BuildingInfo>
+	sealed class WithWallSpriteBodyInfo : WithSpriteBodyInfo, IWallConnectorInfo, ISuppressActorSilhouetteInfo, Requires<BuildingInfo>
 	{
 		public readonly string Type = "wall";
 

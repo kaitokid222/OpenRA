@@ -9,6 +9,7 @@
  */
 #endregion
 
+using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using OpenRA.Activities;
@@ -30,6 +31,8 @@ namespace OpenRA.Mods.Common.Activities
 		public int ForceHealthPercentage = 0;
 		public bool SkipMakeAnims = false;
 		public string Faction = null;
+		public Func<Actor, bool> CanComplete;
+		public Actor Replacement { get; private set; }
 
 		public Transform(string toActor)
 		{
@@ -52,7 +55,7 @@ namespace OpenRA.Mods.Common.Activities
 
 			// Prevent deployment in bogus locations
 			var transforms = self.TraitOrDefault<Transforms>();
-			if (transforms != null && !transforms.CanDeploy())
+			if ((transforms != null && !transforms.CanDeploy()) || CanComplete?.Invoke(self) == false)
 				return true;
 
 			foreach (var nt in self.TraitsImplementing<INotifyTransform>())
@@ -86,7 +89,7 @@ namespace OpenRA.Mods.Common.Activities
 					return;
 
 				// Prevent deployment in bogus locations
-				if (transforms != null && !transforms.CanDeploy())
+				if ((transforms != null && !transforms.CanDeploy()) || CanComplete?.Invoke(self) == false)
 				{
 					if (!SkipMakeAnims && makeAnimation != null)
 						makeAnimation.Forward(self, () => { IsInterruptible = true; Cancel(self, true); });
@@ -127,11 +130,7 @@ namespace OpenRA.Mods.Common.Activities
 
 				var health = self.TraitOrDefault<IHealth>();
 				if (health != null)
-				{
-					// Cast to long to avoid overflow when multiplying by the health
-					var newHP = ForceHealthPercentage > 0 ? ForceHealthPercentage : (int)(health.HP * 100L / health.MaxHP);
-					init.Add(new HealthInit(newHP));
-				}
+					init.Add(ForceHealthPercentage > 0 ? new HealthInit(ForceHealthPercentage) : new HealthInit(health));
 
 				foreach (var modifier in self.TraitsImplementing<ITransformActorInitModifier>())
 					modifier.ModifyTransformActorInit(self, init);
@@ -151,7 +150,7 @@ namespace OpenRA.Mods.Common.Activities
 						t.ResolveOrder(a, order);
 				}
 
-				self.ReplacedByActor = a;
+				self.ReplacedByActor = Replacement = a;
 
 				if (selected)
 					w.Selection.Add(a);

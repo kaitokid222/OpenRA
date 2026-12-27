@@ -27,7 +27,15 @@ namespace OpenRA
 {
 	public enum WorldType { Regular, Shellmap, Editor }
 
-	public sealed class World : IDisposable
+	// Game logic that must consume synchronized inputs while actor simulation
+	// is suspended. This clock is also advanced by saves, replays and recovery.
+	public interface IWorldFrame
+	{
+		void AdvanceFrame(World world);
+		bool SuspendSimulation { get; }
+	}
+
+	public sealed partial class World : IDisposable
 	{
 		internal readonly TraitDictionary TraitDict = new();
 		readonly SortedDictionary<uint, Actor> actors = [];
@@ -76,7 +84,16 @@ namespace OpenRA
 		{
 			if (!IsGameOver)
 			{
-				SetPauseState(true);
+				// The final step is already synchronized. A separate local pause
+				// order could arrive late or never exist in the verifier.
+				if (HasRecovery)
+				{
+					endGameSteps = 0;
+					SetLocalPauseState(true);
+				}
+				else
+					SetPauseState(true);
+
 				IsGameOver = true;
 
 				foreach (var t in WorldActor.TraitsImplementing<IGameOver>())
@@ -111,9 +128,16 @@ namespace OpenRA
 		public bool ShroudObscures(WPos pos) { return RenderPlayer != null && !RenderPlayer.Shroud.IsExplored(pos); }
 		public bool ShroudObscures(PPos uv) { return RenderPlayer != null && !RenderPlayer.Shroud.IsExplored(uv); }
 
-		public bool IsReplay => OrderManager.Connection is ReplayConnection;
+		public bool IsReplay => OrderManager.Connection is ReplayConnection || Game.IsReconstructing;
+
+		// The file is complete only after disconnecting and closing the recorder.
+		public string RecordingPath => (OrderManager.Connection as NetworkConnection)?.Recorder?.FilePath;
 
 		public bool IsLoadingGameSave => OrderManager.NetFrameNumber <= OrderManager.GameSaveLastFrame;
+
+		// At the last stored frame, new inputs are already for the first unsaved frame.
+		// Replay the decision state up to this boundary without re-sending older orders.
+		public bool HasRecordedBotOrders => OrderManager.NetFrameNumber < OrderManager.GameSaveLastFrame;
 
 		public int GameSaveLoadingPercentage => OrderManager.NetFrameNumber * 100 / OrderManager.GameSaveLastFrame;
 
@@ -143,6 +167,7 @@ namespace OpenRA
 		public readonly WorldType Type;
 
 		public readonly IValidateOrder[] OrderValidators;
+		readonly IWorldFrame[] frameListeners;
 		readonly INotifyPlayerDisconnected[] notifyDisconnected;
 
 		readonly GameInformation gameInfo;
@@ -206,6 +231,7 @@ namespace OpenRA
 			Selection = WorldActor.Trait<ISelection>();
 			ControlGroups = WorldActor.Trait<IControlGroups>();
 			OrderValidators = WorldActor.TraitsImplementing<IValidateOrder>().ToArray();
+			frameListeners = WorldActor.TraitsImplementing<IWorldFrame>().ToArray();
 			notifyDisconnected = WorldActor.TraitsImplementing<INotifyPlayerDisconnected>().ToArray();
 
 			LongBitSet<PlayerBitMask>.Reset();
@@ -223,6 +249,8 @@ namespace OpenRA
 				Version = Game.ModData.Manifest.Metadata.Version,
 
 				MapUid = Map.Uid,
+				PackageSelection = orderManager.LobbyInfo.GlobalSettings.PackageSelection,
+				PackageRuntime = orderManager.LobbyInfo.GlobalSettings.PackageRuntime,
 				MapTitle = Map.Title
 			};
 
@@ -307,6 +335,11 @@ namespace OpenRA
 				foreach (var iwl in p.PlayerActor.TraitsImplementing<IPostWorldLoaded>())
 					using (new PerfTimer(iwl.GetType().Name + ".PostWorldLoaded"))
 						iwl.PostWorldLoaded(this, wr);
+
+			// Allocate and touch the map-sized buffer and discover sync fields
+			// during loading. Frame zero cannot be offered as a checkpoint.
+			if (HasRecovery && !IsReplay && !Game.IsReconstructing)
+				CaptureRecoveryImage(0);
 		}
 
 		public void SetWorldOwner(Player p)
@@ -435,9 +468,18 @@ namespace OpenRA
 				wasLoadingGameSave = false;
 			}
 
+			// A scripted suspension must not change the player's own pause state.
+			var suspended = false;
+			if (!IsGameOver)
+				foreach (var listener in frameListeners)
+				{
+					listener.AdvanceFrame(this);
+					suspended |= listener.SuspendSimulation;
+				}
+
 			// Allow users to pause the shellmap via the settings menu
 			// Some traits initialize important state during the first tick, so we must allow it to tick at least once
-			if (!Paused && (Type != WorldType.Shellmap || !gameSettings.PauseShellmap || WorldTick == 0))
+			if (!Paused && !suspended && (Type != WorldType.Shellmap || !gameSettings.PauseShellmap || WorldTick == 0))
 			{
 				WorldTick++;
 
@@ -445,13 +487,22 @@ namespace OpenRA
 					foreach (var a in actors.Values)
 						a.Tick();
 
-				ApplyToActorsWithTraitTimed<ITick>((actor, trait) => trait.Tick(actor), "Trait");
+				ApplyToActorsWithTraitTimed<ITick>((actor, trait) =>
+				{
+					if (!actor.IsInStasis)
+						trait.Tick(actor);
+				}, "Trait");
 
 				effects.DoTimed(e => e.Tick(this), "Effect");
 			}
 
 			while (frameEndActions.Count != 0)
 				frameEndActions.Dequeue()(this);
+
+			// Count lockstep updates, including a player's pause after the
+			// deciding order. An already determined result must still finish.
+			if (endGameSteps > 0 && --endGameSteps == 0)
+				EndGame();
 		}
 
 		// For things that want to update their render state once per tick, ignoring pause state

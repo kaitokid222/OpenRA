@@ -136,6 +136,29 @@ namespace OpenRA.Graphics
 			var di = y * stride + x;
 			var d = MemoryMarshal.Cast<byte, uint>(dest);
 
+			// PNG sheets are RGBA. Convert directly to the renderer's ARGB
+			// words, avoiding Color construction for every transparent pixel.
+			if (srcType == SpriteFrameType.Rgba32)
+			{
+				for (var h = 0; h < height; h++, di += stride - width)
+					for (var w = 0; w < width; w++, si += 4)
+					{
+						var alpha = src[si + 3];
+						if (alpha == 0 && !premultiplied)
+							d[di++] = 0;
+						else if (alpha == 255 || premultiplied)
+							d[di++] = (uint)(alpha << 24 | src[si] << 16 | src[si + 1] << 8 | src[si + 2]);
+						else
+						{
+							var factor = alpha / 255f;
+							d[di++] = (uint)(alpha << 24 | (int)(src[si] * factor + .5f) << 16 |
+								(int)(src[si + 1] * factor + .5f) << 8 | (int)(src[si + 2] * factor + .5f));
+						}
+					}
+
+				return;
+			}
+
 			// SpriteFrameType.Brga32 is a common source format, and it matches the destination format.
 			// Provide a fast past that just performs memory copies.
 			if (srcType == SpriteFrameType.Bgra32)

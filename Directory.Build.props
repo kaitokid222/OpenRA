@@ -56,4 +56,11 @@
     <PackageReference Include="Roslynator.Analyzers" Version="4.13.0" PrivateAssets="All" />
     <PackageReference Include="Roslynator.Formatting.Analyzers" Version="4.13.0" PrivateAssets="All" />
   </ItemGroup>
+  <!-- Only the optional IPX package transport uses an external content library. -->
+  <PropertyGroup Condition="'$(IronPointXCoreProject)' != ''">
+    <DefineConstants>$(DefineConstants);IRONPOINTX</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(IronPointXCoreProject)' != '' and ('$(MSBuildProjectName)' == 'OpenRA.Game' or '$(MSBuildProjectName)' == 'OpenRA.Server')">
+    <ProjectReference Include="$(IronPointXCoreProject)" />
+  </ItemGroup>
 </Project>

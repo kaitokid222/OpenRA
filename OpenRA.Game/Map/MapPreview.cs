@@ -83,6 +83,7 @@ namespace OpenRA
 			public MapGridType GridType;
 			public Rectangle Bounds;
 			public Png Preview;
+			public Lazy<Png> LocalPreview;
 			public MapStatus Status;
 			public MapClassification Class;
 			public MapVisibility Visibility;
@@ -91,6 +92,9 @@ namespace OpenRA
 
 			public MiniYaml RuleDefinitions;
 			public MiniYaml WeaponDefinitions;
+			public MiniYaml EffectDefinitions;
+			public MiniYaml BehaviorDefinitions;
+			public CommandCatalogs Commands;
 			public MiniYaml VoiceDefinitions;
 			public MiniYaml MusicDefinitions;
 			public MiniYaml NotificationDefinitions;
@@ -119,10 +123,15 @@ namespace OpenRA
 				return key == "world" || key == "player";
 			}
 
-			public void SetCustomRules(ModData modData, IReadOnlyFileSystem fileSystem, Dictionary<string, MiniYaml> yaml, MiniYamlNode[][] modDataRules)
+			public void SetCustomRules(ModData modData, IReadOnlyFileSystem fileSystem, Dictionary<string, MiniYaml> yaml, MiniYamlNode[][] modDataRules,
+				Dictionary<string, (ActorInfo World, ActorInfo Player)> sharedRules = null)
 			{
 				RuleDefinitions = LoadRuleSection(yaml, "Rules");
 				WeaponDefinitions = LoadRuleSection(yaml, "Weapons");
+				EffectDefinitions = LoadRuleSection(yaml, "Effects");
+				BehaviorDefinitions = LoadRuleSection(yaml, "Behaviors");
+				Commands = new CommandCatalogs(LoadRuleSection(yaml, "Buttons"), LoadRuleSection(yaml, "Abilities"),
+					LoadRuleSection(yaml, "CommandCards"), LoadRuleSection(yaml, "Requirements"));
 				VoiceDefinitions = LoadRuleSection(yaml, "Voices");
 				MusicDefinitions = LoadRuleSection(yaml, "Music");
 				NotificationDefinitions = LoadRuleSection(yaml, "Notifications");
@@ -149,7 +158,8 @@ namespace OpenRA
 							text = builder.ToString();
 						}
 
-						FluentBundle = new FluentBundle(modData.Manifest.FluentCulture, files, fileSystem, text);
+						FluentBundle = new FluentBundle(FluentTranslationResolver.Culture(modData),
+							FluentTranslationResolver.MapMessages(modData, fileSystem, files), fileSystem, text);
 					}
 					else
 						FluentBundle = null;
@@ -159,11 +169,20 @@ namespace OpenRA
 					if (RuleDefinitions != null)
 					{
 						modDataRules ??= modData.GetRulesYaml();
-						var files = Enumerable.Empty<string>();
-						if (RuleDefinitions.Value != null)
+						var files = RuleDefinitions.Value != null
+							? FieldLoader.GetValue<ImmutableArray<string>>("value", RuleDefinitions.Value) : [];
+
+						// System maps often repeat the same inline rules. Include the entire
+						// ordered override tree and never share map-local rule files.
+						var shared = sharedRules != null && Commands.IsEmpty && EffectDefinitions == null && BehaviorDefinitions == null &&
+							WeaponDefinitions == null && (RuleDefinitions.Nodes.Length == 0 || Class == MapClassification.System) &&
+							RuleDefinitions.Value != null && files.All(f => f.Contains('|'));
+						var key = shared ? RuleDefinitions.Value + "\n" + RuleDefinitions.Nodes.WriteToString() : null;
+						if (shared && sharedRules.TryGetValue(key, out var cached))
 						{
-							var mapFiles = FieldLoader.GetValue<ImmutableArray<string>>("value", RuleDefinitions.Value);
-							files = files.Concat(mapFiles);
+							WorldActorInfo = cached.World;
+							PlayerActorInfo = cached.Player;
+							return;
 						}
 
 						var stringPool = new HashSet<string>(); // Reuse common strings in YAML
@@ -182,6 +201,8 @@ namespace OpenRA
 							modData.ObjectCreator,
 							"player",
 							yamlNodes.First(n => string.Equals(n.Key, "player", StringComparison.InvariantCultureIgnoreCase)).Value);
+						if (shared)
+							sharedRules.Add(key, (WorldActorInfo, PlayerActorInfo));
 						return;
 					}
 				}
@@ -216,11 +237,11 @@ namespace OpenRA
 				package = parentPackage.OpenPackage(Path, modData.ModFiles);
 		}
 
-		public Map ToMap()
+		public Map ToMap(bool shellmap = false)
 		{
 			LoadPackage();
 			using (new PerfTimer("Map"))
-				return new Map(modData, package);
+				return new Map(modData, package, shellmap);
 		}
 
 		IReadOnlyPackage parentPackage;
@@ -238,13 +259,24 @@ namespace OpenRA
 		public bool HideSpawnPreviews => innerData.HideSpawnPreviews;
 		public MapGridType GridType => innerData.GridType;
 		public Rectangle Bounds => innerData.Bounds;
-		public Png Preview => innerData.Preview;
+		public Png Preview
+		{
+			get
+			{
+				var data = innerData;
+				return data.LocalPreview == null ? data.Preview : data.LocalPreview.Value;
+			}
+		}
+
 		public MapStatus Status => innerData.Status;
 		public MapClassification Class => innerData.Class;
 		public MapVisibility Visibility => innerData.Visibility;
 
 		public MiniYaml RuleDefinitions => innerData.RuleDefinitions;
 		public MiniYaml WeaponDefinitions => innerData.WeaponDefinitions;
+		public MiniYaml EffectDefinitions => innerData.EffectDefinitions;
+		public MiniYaml BehaviorDefinitions => innerData.BehaviorDefinitions;
+		public CommandCatalogs Commands => innerData.Commands;
 		public MiniYaml SequenceDefinitions => innerData.SequenceDefinitions;
 
 		public ActorInfo WorldActorInfo => innerData.WorldActorInfo;
@@ -310,14 +342,16 @@ namespace OpenRA
 		{
 			return Ruleset.DefinesUnsafeCustomRules(modData, this, innerData.RuleDefinitions,
 				innerData.WeaponDefinitions, innerData.VoiceDefinitions,
-				innerData.NotificationDefinitions, innerData.SequenceDefinitions);
+				innerData.NotificationDefinitions, innerData.SequenceDefinitions,
+				innerData.EffectDefinitions, innerData.BehaviorDefinitions, commands: innerData.Commands);
 		}
 
 		public Ruleset LoadRuleset()
 		{
 			return Ruleset.Load(modData, this, TileSet, innerData.RuleDefinitions,
 				innerData.WeaponDefinitions, innerData.VoiceDefinitions, innerData.NotificationDefinitions,
-				innerData.MusicDefinitions, innerData.ModelSequenceDefinitions);
+				innerData.MusicDefinitions, innerData.ModelSequenceDefinitions,
+				innerData.EffectDefinitions, innerData.BehaviorDefinitions, commands: innerData.Commands);
 		}
 
 		public MapPreview(ModData modData, string uid, MapGridType gridType, MapCache cache)
@@ -350,9 +384,10 @@ namespace OpenRA
 		/// A new copy of the map package will be opened lazily when needed.
 		/// </summary>
 		public void UpdateFromMapWithoutOwningPackage(IReadOnlyPackage p, IReadOnlyPackage parent, MapClassification classification,
-			MapGridType? gridType = null, MiniYamlNode[][] modDataRules = null)
+			MapGridType? gridType = null, MiniYamlNode[][] modDataRules = null,
+			Dictionary<string, (ActorInfo World, ActorInfo Player)> sharedRules = null)
 		{
-			UpdateFromMap(p, classification, gridType, modDataRules);
+			UpdateFromMap(p, classification, gridType, modDataRules, sharedRules, parent);
 			parentPackage = parent;
 			package = null;
 		}
@@ -362,7 +397,8 @@ namespace OpenRA
 		/// The package remains in memory and must not be disposed.
 		/// </summary>
 		public void UpdateFromMap(IReadOnlyPackage p, MapClassification classification,
-			MapGridType? gridType = null, MiniYamlNode[][] modDataRules = null)
+			MapGridType? gridType = null, MiniYamlNode[][] modDataRules = null,
+			Dictionary<string, (ActorInfo World, ActorInfo Player)> sharedRules = null, IReadOnlyPackage parent = null)
 		{
 			Path = p.Name;
 			package = p;
@@ -456,11 +492,32 @@ namespace OpenRA
 				newData.Status = MapStatus.Unavailable;
 			}
 
-			newData.SetCustomRules(modData, this, yaml, modDataRules);
+			newData.SetCustomRules(modData, this, yaml, modDataRules, sharedRules);
 
-			if (cache.LoadPreviewImages && p.Contains("map.png"))
-				using (var dataStream = p.GetStream("map.png"))
-					newData.Preview = new Png(dataStream);
+			// MapCache disposes p after discovery. Open an independent package on first use
+			// so the preview worker never shares a zip stream with the game thread.
+			var name = p.Name;
+			newData.Preview = null;
+			if (parent == null && cache.LoadPreviewImages && p.Contains("map.png"))
+			{
+				using var stream = p.GetStream("map.png");
+				newData.Preview = new Png(stream);
+			}
+
+			newData.LocalPreview = parent != null && cache.LoadPreviewImages && p.Contains("map.png") ? new Lazy<Png>(() =>
+			{
+				try
+				{
+					using var source = parent.OpenPackage(name, modData.ModFiles);
+					using var stream = source?.GetStream("map.png");
+					return stream == null ? null : new Png(stream);
+				}
+				catch (Exception e)
+				{
+					Log.Write("debug", $"Failed to load preview for {name}: {e}");
+					return null;
+				}
+			}) : null;
 
 			newData.ModifiedDate = p.Name != null ? File.GetLastWriteTime(p.Name) : DateTime.Now;
 
@@ -580,6 +637,7 @@ namespace OpenRA
 				try
 				{
 					var r = FieldLoader.Load<RemoteMapData>(yaml);
+					newData.LocalPreview = null;
 					newData.Status = r.downloading ? MapStatus.DownloadAvailable : MapStatus.Unavailable;
 					newData.Title = r.title;
 					newData.Categories = r.categories;

@@ -211,6 +211,14 @@ namespace OpenRA.Graphics
 			DrawSprite(s, ResolveTextureIndex(s, pal), location, scale, tint, alpha, rotation);
 		}
 
+		internal void DrawActorSprite(Sprite s, PaletteReference pal, in Vector3 origin, in Vector3 size,
+			in Vector3 tint, float alpha, float rotation)
+		{
+			var samplers = SetRenderStateForSprite(s);
+			Util.FastCreateQuad(vertices, origin, s, samplers, ResolveTextureIndex(s, pal), vertexCount, size, tint, alpha, rotation);
+			vertexCount += 4;
+		}
+
 		internal void DrawSprite(Sprite s, int paletteTextureIndex, in Vector3 a, in Vector3 b, in Vector3 c, in Vector3 d, in Vector3 tint, float alpha)
 		{
 			var samplers = SetRenderStateForSprite(s);
@@ -231,8 +239,10 @@ namespace OpenRA.Graphics
 			}
 
 			renderer.Context.SetBlendMode(blendMode);
+			shader.SetBool("SnapTerrainTexels", true);
 			shader.PrepareRender();
 			renderer.DrawQuadBatch(buffer, indices, shader, length, UintSize * start);
+			shader.SetBool("SnapTerrainTexels", false);
 			renderer.Context.SetBlendMode(BlendMode.None);
 		}
 
@@ -261,7 +271,7 @@ namespace OpenRA.Graphics
 			shader.SetVec("PaletteRows", palette.Height);
 		}
 
-		public void SetViewportParams(Size sheetSize, int downscale, float depthMargin, int2 scroll)
+		public void SetViewportParams(Size sheetSize, float downscale, float depthMargin, int2 scroll)
 		{
 			// OpenGL only renders x and y coordinates inside [-1, 1] range. We project world coordinates
 			// using p1 to values [0, 2] and then subtract by 1 using p2, where p stands for projection. It's
@@ -275,7 +285,7 @@ namespace OpenRA.Graphics
 			// * We want to avoid clipping pixels that are behind the nominal z == y plane at the
 			//   top of the map, or above the nominal z == y plane at the bottom of the map.
 			//   We therefore expand the depth range by an extra margin that is calculated based on
-			//   the maximum expected world height (see Renderer.InitializeDepthBuffer).
+			//   the maximum expected world height (see Renderer.SetDepthMargin).
 			// * Sprites can specify an additional per-pixel depth offset map, which is applied in the
 			//   fragment shader. The fragment shader operates in OpenGL window coordinates, not NDC,
 			//   with a depth range [0, 1] corresponding to the NDC [-1, 1]. We must therefore multiply the
@@ -284,7 +294,7 @@ namespace OpenRA.Graphics
 			// * If depthMargin == 0 (which indicates per-pixel depth testing is disabled) sprites that
 			//   extend beyond the top of bottom edges of the screen may be pushed outside [-1, 1] and
 			//   culled by the GPU. We avoid this by forcing everything into the z = 0 plane.
-			var depth = depthMargin != 0f ? 2f / (downscale * (sheetSize.Height + depthMargin)) : 0;
+			var depth = depthMargin != 0f ? 2f / (downscale * sheetSize.Height + depthMargin) : 0;
 			shader.SetVec("DepthTextureScale", 128 * depth);
 			shader.SetVec("Scroll", scroll.X, scroll.Y, depthMargin != 0f ? scroll.Y : 0);
 			shader.SetVec("p1", width, height, -depth);

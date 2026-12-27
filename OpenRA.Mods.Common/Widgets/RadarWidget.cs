@@ -16,6 +16,7 @@ using System.Numerics;
 using System.Runtime.InteropServices;
 using OpenRA.Graphics;
 using OpenRA.Mods.Common.Traits;
+using OpenRA.Orders;
 using OpenRA.Primitives;
 using OpenRA.Traits;
 using OpenRA.Widgets;
@@ -45,13 +46,9 @@ namespace OpenRA.Mods.Common.Widgets
 		readonly IRadarTerrainLayer[] radarTerrainLayers;
 		readonly bool isRectangularIsometric;
 		readonly int cellWidth;
-		readonly int previewWidth;
-		readonly int previewHeight;
 		readonly string worldSelectCursor = ChromeMetrics.Get<string>("WorldSelectCursor");
 		readonly string worldDefaultCursor = ChromeMetrics.Get<string>("WorldDefaultCursor");
 		readonly GameSettings gameSettings;
-
-		readonly List<(CPos Cell, Color Color)> signatureCellsBuffer = new(64);
 
 		float radarMinimapHeight;
 		int frame;
@@ -61,15 +58,17 @@ namespace OpenRA.Mods.Common.Widgets
 		MouseButton minimapMoveButton;
 
 		float previewScale = 0;
+		float previewScaleY;
 		int2 previewOrigin = int2.Zero;
 		Rectangle mapRect = Rectangle.Empty;
 
-		Sheet radarSheet;
-		byte[] radarData;
-
+		Rectangle radarBounds;
 		Sprite terrainSprite;
 		Sprite actorSprite;
 		Sprite shroudSprite;
+		readonly List<(CPos Cell, Color Color)> signature = [];
+		Dictionary<MPos, uint> actorCells = [];
+		Dictionary<MPos, uint> previousActorCells = [];
 		Shroud shroud;
 		PlayerRadarTerrain playerRadarTerrain;
 		Player currentPlayer;
@@ -86,10 +85,6 @@ namespace OpenRA.Mods.Common.Widgets
 			radarTerrainLayers = world.WorldActor.TraitsImplementing<IRadarTerrainLayer>().ToArray();
 			isRectangularIsometric = world.Map.Grid.Type == MapGridType.RectangularIsometric;
 			cellWidth = isRectangularIsometric ? 2 : 1;
-			previewWidth = world.Map.MapSize.Width;
-			previewHeight = world.Map.MapSize.Height;
-			if (isRectangularIsometric)
-				previewWidth = 2 * previewWidth - 1;
 		}
 
 		void CellTerrainColorChanged(MPos uv)
@@ -106,14 +101,6 @@ namespace OpenRA.Mods.Common.Widgets
 		{
 			base.Initialize(args);
 
-			// The four layers are stored in a 2x2 grid within a single texture
-			radarSheet = new Sheet(SheetType.BGRA, new Size(2 * previewWidth, 2 * previewHeight).NextPowerOf2());
-			radarData = radarSheet.GetData();
-
-			// Cells outside the projected map bounds never receive shroud updates.
-			// Cover the sheet before revealing the playable cells.
-			MemoryMarshal.Cast<byte, uint>(radarData).Fill(ColorShroud);
-
 			MapBoundsChanged();
 
 			var player = world.Type == WorldType.Regular ? world.LocalPlayer ?? world.RenderPlayer : null;
@@ -127,6 +114,13 @@ namespace OpenRA.Mods.Common.Widgets
 			}
 
 			world.RenderPlayerChanged += WorldOnRenderPlayerChanged;
+		}
+
+		public override void Relayout()
+		{
+			base.Relayout();
+			if (terrainSprite != null)
+				MapBoundsChanged();
 		}
 
 		void WorldOnRenderPlayerChanged(Player player)
@@ -224,13 +218,73 @@ namespace OpenRA.Mods.Common.Widgets
 
 			var b = Rectangle.FromLTRB(left, top, right, bottom);
 			var rb = RenderBounds;
-			previewScale = Math.Min(rb.Width * 1f / b.Width, rb.Height * 1f / b.Height);
-			previewOrigin = new int2((int)((rb.Width - previewScale * b.Width) / 2), (int)((rb.Height - previewScale * b.Height) / 2));
-			mapRect = new Rectangle(previewOrigin.X, previewOrigin.Y, (int)(previewScale * b.Width), (int)(previewScale * b.Height));
+			previewScale = Math.Min(rb.Width * 1f / b.Width, rb.Height / (b.Height * world.Map.Grid.MinimapVerticalScale));
+			previewScaleY = previewScale * world.Map.Grid.MinimapVerticalScale;
+			previewOrigin = new int2((int)((rb.Width - previewScale * b.Width) / 2), (int)((rb.Height - previewScaleY * b.Height) / 2));
+			mapRect = new Rectangle(previewOrigin.X, previewOrigin.Y, (int)(previewScale * b.Width), (int)(previewScaleY * b.Height));
 
-			terrainSprite = new Sprite(radarSheet, b, TextureChannel.RGBA);
-			shroudSprite = new Sprite(radarSheet, new Rectangle(b.Location + new Size(previewWidth, 0), b.Size), TextureChannel.RGBA);
-			actorSprite = new Sprite(radarSheet, new Rectangle(b.Location + new Size(0, previewHeight), b.Size), TextureChannel.RGBA);
+			UpdateMapRectOrigin();
+			if (terrainSprite != null && b == radarBounds)
+				return;
+
+			// Only the playable part of the map is drawn. Keep each layer separate so
+			// moving a unit never forces another upload of the terrain and fog.
+			var reloading = terrainSprite != null;
+			DisposeLayers();
+			radarBounds = b;
+			Sprite CreateLayer()
+			{
+				var sheet = new Sheet(SheetType.BGRA, b.Size.NextPowerOf2());
+				sheet.CreateBuffer();
+				return new Sprite(sheet, new Rectangle(int2.Zero, b.Size), TextureChannel.RGBA);
+			}
+
+			terrainSprite = CreateLayer();
+			shroudSprite = CreateLayer();
+
+			// Cells outside the playable projection never receive shroud updates.
+			MemoryMarshal.Cast<byte, uint>(shroudSprite.Sheet.GetData()).Fill(ColorShroud);
+			shroudSprite.Sheet.CommitBufferedData();
+			actorSprite = CreateLayer();
+			if (reloading)
+			{
+				foreach (var uv in map.AllCells.MapCoords)
+					UpdateTerrainColor(uv);
+				if (shroud != null)
+					foreach (var puv in map.ProjectedCells)
+						UpdateShroudCell(puv);
+			}
+		}
+
+		void UpdateMapRectOrigin()
+		{
+			var origin = RenderOrigin;
+			mapRect = new Rectangle(previewOrigin.X + origin.X, previewOrigin.Y + origin.Y, mapRect.Width, mapRect.Height);
+		}
+
+		void SetCell(Sheet sheet, MPos uv, uint left, uint right)
+		{
+			var y = uv.V - radarBounds.Top;
+			if ((uint)y >= radarBounds.Height)
+				return;
+
+			// Odd isometric rows are shifted right by one pixel. Either half of
+			// an edge cell can lie outside the cropped texture.
+			var x = uv.U * cellWidth + (isRectangularIsometric ? uv.V & 1 : 0) - radarBounds.Left;
+			var pixels = MemoryMarshal.Cast<byte, uint>(sheet.GetData());
+			var index = y * sheet.Size.Width + x;
+			if (isRectangularIsometric && (uint)(x - 1) < radarBounds.Width && pixels[index - 1] != left)
+			{
+				pixels[index - 1] = left;
+				sheet.CommitBufferedData();
+			}
+
+			var color = isRectangularIsometric ? right : left;
+			if ((uint)x < radarBounds.Width && pixels[index] != color)
+			{
+				pixels[index] = color;
+				sheet.CommitBufferedData();
+			}
 		}
 
 		void UpdateTerrainColor(MPos uv)
@@ -238,27 +292,7 @@ namespace OpenRA.Mods.Common.Widgets
 			var (leftColor, rightColor) = playerRadarTerrain != null && playerRadarTerrain.IsInitialized ?
 				playerRadarTerrain[uv] : PlayerRadarTerrain.GetColor(world.Map, radarTerrainLayers, uv);
 
-			var stride = radarSheet.Size.Width;
-
-			unsafe
-			{
-				fixed (byte* colorBytes = &radarData[0])
-				{
-					var colors = (uint*)colorBytes;
-					if (isRectangularIsometric)
-					{
-						// Odd rows are shifted right by 1px
-						var dx = uv.V & 1;
-						if (uv.U + dx > 0)
-							colors[uv.V * stride + 2 * uv.U + dx - 1] = leftColor;
-
-						if (2 * uv.U + dx < stride)
-							colors[uv.V * stride + 2 * uv.U + dx] = rightColor;
-					}
-					else
-						colors[uv.V * stride + uv.U] = leftColor;
-				}
-			}
+			SetCell(terrainSprite.Sheet, uv, leftColor, rightColor);
 		}
 
 		void UpdateShroudCell(PPos puv)
@@ -270,29 +304,8 @@ namespace OpenRA.Mods.Common.Widgets
 			else if (!cv.HasFlag(Shroud.CellVisibility.Visible))
 				color = ColorFog;
 
-			var stride = radarSheet.Size.Width;
-			unsafe
-			{
-				fixed (byte* colorBytes = &radarData[0])
-				{
-					var colors = (uint*)colorBytes;
-					foreach (var iuv in world.Map.Unproject(puv))
-					{
-						if (isRectangularIsometric)
-						{
-							// Odd rows are shifted right by 1px
-							var dx = iuv.V & 1;
-							if (iuv.U + dx > 0)
-								colors[iuv.V * stride + 2 * iuv.U + dx - 1 + previewWidth] = color;
-
-							if (2 * iuv.U + dx < stride)
-								colors[iuv.V * stride + 2 * iuv.U + dx + previewWidth] = color;
-						}
-						else
-							colors[iuv.V * stride + iuv.U + previewWidth] = color;
-					}
-				}
-			}
+			foreach (var uv in world.Map.Unproject(puv))
+				SetCell(shroudSprite.Sheet, uv, color, color);
 		}
 
 		public override string GetCursor(int2 pos)
@@ -309,7 +322,7 @@ namespace OpenRA.Mods.Common.Widgets
 			var mi = new MouseInput
 			{
 				Location = location,
-				Button = world.OrderGenerator.ActionButton,
+				Button = ActionButton,
 				Modifiers = Game.GetModifierKeys()
 			};
 
@@ -323,6 +336,8 @@ namespace OpenRA.Mods.Common.Widgets
 			return modData.Cursors.ContainsKey(cursor + "-minimap") ? cursor + "-minimap" : cursor;
 		}
 
+		MouseButton ActionButton => world.OrderGenerator is ILeftClickOrderGenerator ? MouseButton.Left : world.OrderGenerator.ActionButton;
+
 		public override bool HandleMouseInput(MouseInput mi)
 		{
 			if (!mapRect.Contains(mi.Location))
@@ -331,8 +346,15 @@ namespace OpenRA.Mods.Common.Widgets
 			if (!hasRadar)
 				return true;
 
+			if (world.OrderGenerator is ILeftClickOrderGenerator && mi.Button == MouseButton.Right)
+			{
+				if (mi.Event == MouseInputEvent.Up)
+					world.CancelInputMode();
+				return true;
+			}
+
 			var worldCoords = MinimapPixelToWorldCoords(mi.Location);
-			if ((mi.Event == MouseInputEvent.Down && mi.Button != world.OrderGenerator.ActionButton) ||
+			if ((mi.Event == MouseInputEvent.Down && mi.Button != ActionButton) ||
 				(mi.Event == MouseInputEvent.Move && isMinimapMoving && mi.Button == minimapMoveButton))
 			{
 				worldRenderer.Viewport.Center(worldCoords);
@@ -372,9 +394,7 @@ namespace OpenRA.Mods.Common.Widgets
 			if (world == null)
 				return;
 
-			radarSheet.CommitBufferedData();
-
-			var o = new Vector2(mapRect.Location.X, mapRect.Location.Y + world.Map.Bounds.Height * previewScale * (1 - radarMinimapHeight) / 2);
+			var o = new Vector2(mapRect.Location.X, mapRect.Location.Y + mapRect.Height * (1 - radarMinimapHeight) / 2);
 			var s = new Vector2(mapRect.Size.Width, mapRect.Size.Height * radarMinimapHeight);
 
 			WidgetUtils.DrawSprite(terrainSprite, o, s);
@@ -420,51 +440,28 @@ namespace OpenRA.Mods.Common.Widgets
 
 			if (enabled)
 			{
-				// The actor layer is updated every tick
-				var stride = radarSheet.Size.Width;
-				radarData.AsSpan(4 * actorSprite.Bounds.Top * stride, 4 * actorSprite.Bounds.Height * stride).Clear();
-
-				unsafe
+				// Resolve overlapping signatures in draw order before comparing with
+				// the last tick. Erase only positions that are no longer occupied.
+				(previousActorCells, actorCells) = (actorCells, previousActorCells);
+				actorCells.Clear();
+				foreach (var t in world.ActorsWithTrait<IRadarSignature>())
 				{
-					fixed (byte* colorBytes = &radarData[0])
-					{
-						var colors = (uint*)colorBytes;
+					if (!t.Actor.IsInWorld || world.FogObscures(t.Actor))
+						continue;
 
-						foreach (var t in world.ActorsWithTrait<IRadarSignature>())
-						{
-							if (!t.Actor.IsInWorld || world.FogObscures(t.Actor))
-								continue;
-
-							signatureCellsBuffer.Clear();
-							t.Trait.PopulateRadarSignatureCells(t.Actor, signatureCellsBuffer);
-
-							foreach (var cell in signatureCellsBuffer)
-							{
-								if (!world.Map.Contains(cell.Cell))
-									continue;
-
-								var uv = cell.Cell.ToMPos(world.Map.Grid.Type);
-								var color = cell.Color.ToArgb();
-
-								var rowOffset = (uv.V + previewHeight) * stride;
-								if (isRectangularIsometric)
-								{
-									// Odd rows are shifted right by 1px
-									var dx = uv.V & 1;
-									var u2 = 2 * uv.U;
-
-									if (uv.U + dx > 0)
-										colors[rowOffset + u2 + dx - 1] = color;
-
-									if (u2 + dx < stride)
-										colors[rowOffset + u2 + dx] = color;
-								}
-								else
-									colors[rowOffset + uv.U] = color;
-							}
-						}
-					}
+					signature.Clear();
+					t.Trait.PopulateRadarSignatureCells(t.Actor, signature);
+					foreach (var cell in signature)
+						if (world.Map.Contains(cell.Cell))
+							actorCells[cell.Cell.ToMPos(world.Map)] = cell.Color.ToArgb();
 				}
+
+				foreach (var uv in previousActorCells.Keys)
+					if (!actorCells.ContainsKey(uv))
+						SetCell(actorSprite.Sheet, uv, 0, 0);
+
+				foreach (var (uv, color) in actorCells)
+					SetCell(actorSprite.Sheet, uv, color, color);
 			}
 
 			var targetFrame = enabled ? AnimationLength : 0;
@@ -479,8 +476,7 @@ namespace OpenRA.Mods.Common.Widgets
 			Animating(animationProgress);
 
 			// Update map rectangle for event handling
-			var ro = RenderOrigin;
-			mapRect = new Rectangle(previewOrigin.X + ro.X, previewOrigin.Y + ro.Y, mapRect.Width, mapRect.Height);
+			UpdateMapRectOrigin();
 
 			// Animation is complete
 			if (frame == targetFrame)
@@ -496,7 +492,7 @@ namespace OpenRA.Mods.Common.Widgets
 		{
 			var uv = p.ToMPos(world.Map);
 			var dx = (int)(previewScale * cellWidth * (uv.U - world.Map.Bounds.Left));
-			var dy = (int)(previewScale * (uv.V - world.Map.Bounds.Top));
+			var dy = (int)(previewScaleY * (uv.V - world.Map.Bounds.Top));
 
 			// Odd rows are shifted right by 1px
 			if (isRectangularIsometric && (uv.V & 1) == 1)
@@ -508,7 +504,7 @@ namespace OpenRA.Mods.Common.Widgets
 		Vector2 MinimapPixelToWorldCoords(int2 pixel)
 		{
 			var u = (pixel.X - mapRect.X) / (previewScale * cellWidth) + world.Map.Bounds.Left;
-			var v = (pixel.Y - mapRect.Y) / previewScale + world.Map.Bounds.Top;
+			var v = (pixel.Y - mapRect.Y) / previewScaleY + world.Map.Bounds.Top;
 
 			if (world.Map.Grid.Type == MapGridType.Rectangular)
 			{
@@ -528,14 +524,26 @@ namespace OpenRA.Mods.Common.Widgets
 
 			if (playerRadarTerrain != null)
 				playerRadarTerrain.CellTerrainColorChanged -= CellTerrainColorChanged;
+			else
+			{
+				world.Map.Tiles.CellEntryChanged -= CellTerrainColorChanged;
+				foreach (var rtl in radarTerrainLayers)
+					rtl.CellEntryChanged -= CellTerrainColorChanged;
+			}
 
+			if (shroud != null)
+				shroud.OnShroudChanged -= UpdateShroudCell;
 			world.RenderPlayerChanged -= WorldOnRenderPlayerChanged;
 			Dispose();
 		}
 
-		public void Dispose()
+		void DisposeLayers()
 		{
-			radarSheet.Dispose();
+			terrainSprite?.Sheet.Dispose();
+			actorSprite?.Sheet.Dispose();
+			shroudSprite?.Sheet.Dispose();
 		}
+
+		public void Dispose() => DisposeLayers();
 	}
 }

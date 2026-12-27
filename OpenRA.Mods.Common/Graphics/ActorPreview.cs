@@ -43,7 +43,7 @@ namespace OpenRA.Mods.Common.Graphics
 
 		public ActorPreviewInitializer(ActorReference actor, WorldRenderer worldRenderer)
 		{
-			Actor = worldRenderer.World.Map.Rules.Actors[actor.Type.ToLowerInvariant()];
+			Actor = actor.ResolveInfo(worldRenderer.World.Map.Rules.Actors[actor.Type.ToLowerInvariant()]);
 			reference = actor;
 			WorldRenderer = worldRenderer;
 		}

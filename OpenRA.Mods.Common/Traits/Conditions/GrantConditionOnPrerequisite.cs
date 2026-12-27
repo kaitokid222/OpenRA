@@ -26,10 +26,13 @@ namespace OpenRA.Mods.Common.Traits
 		[Desc("List of required prerequisites.")]
 		public readonly ImmutableArray<string> Prerequisites = [];
 
+		[Desc("Keep updating the condition while the actor is outside the world, e.g. inside a garrison.")]
+		public readonly bool UpdateWhileOffWorld = false;
+
 		public override object Create(ActorInitializer init) { return new GrantConditionOnPrerequisite(this); }
 	}
 
-	public class GrantConditionOnPrerequisite : INotifyCreated, INotifyAddedToWorld, INotifyRemovedFromWorld, INotifyOwnerChanged
+	public class GrantConditionOnPrerequisite : INotifyCreated, INotifyAddedToWorld, INotifyRemovedFromWorld, INotifyOwnerChanged, INotifyActorDisposing
 	{
 		readonly GrantConditionOnPrerequisiteInfo info;
 
@@ -45,23 +48,49 @@ namespace OpenRA.Mods.Common.Traits
 		void INotifyCreated.Created(Actor self)
 		{
 			globalManager = self.Owner.PlayerActor.Trait<GrantConditionOnPrerequisiteManager>();
+			if (info.UpdateWhileOffWorld)
+				Register(self);
 		}
 
-		void INotifyAddedToWorld.AddedToWorld(Actor self)
+		void Register(Actor self)
 		{
 			if (info.Prerequisites.Length > 0)
 				globalManager.Register(self, this, info.Prerequisites);
 		}
 
-		void INotifyRemovedFromWorld.RemovedFromWorld(Actor self)
+		void Unregister(Actor self)
 		{
 			if (info.Prerequisites.Length > 0)
 				globalManager.Unregister(self, this, info.Prerequisites);
 		}
 
+		void INotifyAddedToWorld.AddedToWorld(Actor self)
+		{
+			if (!info.UpdateWhileOffWorld)
+				Register(self);
+		}
+
+		void INotifyRemovedFromWorld.RemovedFromWorld(Actor self)
+		{
+			if (!info.UpdateWhileOffWorld)
+				Unregister(self);
+		}
+
+		void INotifyActorDisposing.Disposing(Actor self)
+		{
+			if (info.UpdateWhileOffWorld)
+				Unregister(self);
+		}
+
 		void INotifyOwnerChanged.OnOwnerChanged(Actor self, Player oldOwner, Player newOwner)
 		{
+			if (info.UpdateWhileOffWorld)
+				Unregister(self);
+
 			globalManager = newOwner.PlayerActor.Trait<GrantConditionOnPrerequisiteManager>();
+
+			if (info.UpdateWhileOffWorld)
+				Register(self);
 		}
 
 		public void PrerequisitesUpdated(Actor self, bool available)

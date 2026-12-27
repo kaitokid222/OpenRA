@@ -25,6 +25,9 @@ namespace OpenRA.Mods.Common.Widgets.Logic
 	[IncludeStaticFluentReferences(typeof(GameSaveUtils))]
 	public class LoadGameBrowserLogic : ChromeLogic
 	{
+		[FluentReference]
+		const string ContentTitle = "ipx-content-title";
+
 		enum SaveType
 		{
 			Any,
@@ -202,7 +205,8 @@ namespace OpenRA.Mods.Common.Widgets.Logic
 			playerList.RemoveChildren();
 
 			var loadButton = panel.Get<ButtonWidget>("LOAD_BUTTON");
-			loadButton.IsDisabled = () => selectedSave == null || modData.MapCache[selectedSave.GlobalSettings.Map].Status != MapStatus.Available;
+			loadButton.IsDisabled = () => selectedSave == null || (string.IsNullOrEmpty(selectedSave.GlobalSettings.PackageSelection) &&
+				modData.MapCache[selectedSave.GlobalSettings.Map].Status != MapStatus.Available);
 			loadButton.OnClick = Load;
 
 			var mapPreviewRoot = panel.Get("MAP_PREVIEW_ROOT");
@@ -994,7 +998,14 @@ namespace OpenRA.Mods.Common.Widgets.Logic
 			if (selectedSave == null)
 				return;
 
-			var mapPreview = modData.MapCache[selectedSave.GlobalSettings.Map];
+			var gs = selectedSave.GlobalSettings;
+			if (!MapTransfer.Compatible(modData.MapCache, gs.Map, gs.PackageSelection, gs.PackageRuntime, out var reason))
+			{
+				ConfirmationDialogs.ButtonPrompt(modData, ContentTitle, ReplayUtils.ContentError, textArguments: ["reason", reason], onCancel: () => { });
+				return;
+			}
+
+			var mapPreview = modData.MapCache[gs.Map];
 			if (mapPreview.Status != MapStatus.Available)
 				return;
 
@@ -1006,7 +1017,7 @@ namespace OpenRA.Mods.Common.Widgets.Logic
 				Order.Command($"state {Session.ClientState.Ready}")
 			};
 
-			Game.CreateAndStartLocalServer(mapPreview.Uid, orders);
+			Game.CreateAndStartLocalServer(mapPreview.Uid, orders, gs.CampaignMission);
 		}
 
 		void OnGameStart()

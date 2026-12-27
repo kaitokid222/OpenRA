@@ -26,6 +26,8 @@ namespace OpenRA.Mods.Common.Traits
 	{
 		[Desc("The maximum sum of Passenger.Weight that this actor can support.")]
 		public readonly int MaxWeight = 0;
+		[Desc("Infantry can enter this building while the world owns it.")]
+		public readonly bool NeutralGarrison = false;
 
 		[Desc("`Passenger.CargoType`s that can be loaded into this actor.")]
 		public readonly FrozenSet<string> Types = [];
@@ -256,11 +258,20 @@ namespace OpenRA.Mods.Common.Traits
 
 		public bool CanLoad(Actor a)
 		{
-			return !IsTraitDisabled && (reserves.Contains(a) || HasSpace(GetWeight(a)));
+			return !IsTraitDisabled && (!Info.NeutralGarrison || AcceptsOccupant(a)) && (reserves.Contains(a) || HasSpace(GetWeight(a)));
+		}
+
+		public bool AcceptsOccupant(Actor a)
+		{
+			if (self.Owner != self.World.WorldActor.Owner || !Info.NeutralGarrison)
+				return a.Owner.IsAlliedWith(self.Owner);
+			return cargo.All(p => a.Owner.IsAlliedWith(p.Owner));
 		}
 
 		internal bool ReserveSpace(Actor a)
 		{
+			if (Info.NeutralGarrison && !AcceptsOccupant(a))
+				return false;
 			if (reserves.Contains(a))
 				return true;
 
@@ -448,8 +459,21 @@ namespace OpenRA.Mods.Common.Traits
 
 		void INotifyActorDisposing.Disposing(Actor self)
 		{
+			var replacement = self.ReplacedByActor?.TraitOrDefault<Cargo>();
 			foreach (var c in cargo)
-				c.Dispose();
+			{
+				if (replacement == null || !replacement.Passengers.Contains(c))
+				{
+					c.Dispose();
+					continue;
+				}
+
+				// RuntimeCargoInit handed this exact passenger to the replacement.
+				// Release the old transport-specific tokens before its Created task.
+				foreach (var nec in c.TraitsImplementing<INotifyExitedCargo>())
+					nec.OnExitedCargo(c, self);
+				c.Trait<Passenger>().Transport = null;
+			}
 
 			cargo.Clear();
 		}
@@ -481,7 +505,8 @@ namespace OpenRA.Mods.Common.Traits
 				return;
 
 			foreach (var p in Passengers)
-				p.ChangeOwner(newOwner);
+				if (!Info.NeutralGarrison || !p.Owner.IsAlliedWith(newOwner))
+					p.ChangeOwner(newOwner);
 		}
 
 		void ITransformActorInitModifier.ModifyTransformActorInit(Actor self, TypeDictionary init)

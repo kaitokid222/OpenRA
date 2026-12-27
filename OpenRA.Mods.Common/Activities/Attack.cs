@@ -34,6 +34,7 @@ namespace OpenRA.Mods.Common.Activities
 		readonly bool forceAttack;
 		readonly Color? targetLineColor;
 		readonly MoveCooldownHelper moveCooldownHelper;
+		readonly AutoTarget autoTarget;
 
 		protected Target target;
 		Target lastVisibleTarget;
@@ -46,8 +47,12 @@ namespace OpenRA.Mods.Common.Activities
 		WDist maxRange;
 		AttackStatus attackStatus = AttackStatus.UnableToAttack;
 
-		public Attack(Actor self, in Target target, bool allowMovement, bool forceAttack, Color? targetLineColor = null)
+		public Attack(Actor self, in Target target, bool allowMovement, bool forceAttack, Color? targetLineColor = null,
+			AttackSource source = AttackSource.Default)
 		{
+			if (!forceAttack && source != AttackSource.Default)
+				autoTarget = self.TraitOrDefault<AutoTarget>();
+
 			this.target = target;
 			this.targetLineColor = targetLineColor;
 			this.forceAttack = forceAttack;
@@ -105,6 +110,8 @@ namespace OpenRA.Mods.Common.Activities
 				return true;
 
 			target = RecalculateTarget(self, out var targetIsHiddenActor);
+			if (autoTarget != null && !targetIsHiddenActor)
+				target = autoTarget.RecheckPriority(self, target);
 
 			if (!targetIsHiddenActor && target.Type == TargetType.Actor)
 			{
@@ -268,6 +275,8 @@ namespace OpenRA.Mods.Common.Activities
 			if (!lastVisibleTarget.IsValidFor(self) || !autoTarget.HasValidTargetPriority(self, lastVisibleOwner, lastVisibleTargetTypes))
 				target = Target.Invalid;
 		}
+
+		public override Target GetOrderTarget(Actor self) => useLastVisibleTarget ? lastVisibleTarget : target;
 
 		public override IEnumerable<TargetLineNode> TargetLineNodes(Actor self)
 		{

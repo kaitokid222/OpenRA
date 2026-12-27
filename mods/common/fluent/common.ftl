@@ -1151,3 +1151,41 @@ notification-tiling-path-started = Started tiling path
 notification-tiling-path-updated = Updated tiling path
 notification-tiling-path-reset = Discarded tiling path
 notification-tiling-path-painted = Painted tiling path
+
+## Reconnecting to a match
+
+ipx-recovery-resume = Resume match
+ipx-recovery-retry-hint = Try to reclaim your seat in this match.
+ipx-recovery-checking = Verifying game state …
+ipx-recovery-catching-up = Catching up …
+ipx-recovery-progress = Network frame { $frame } of { $target }
+ipx-recovery-wait = Lost contact with { $player }. AI takes over in { $seconds } s.
+ipx-recovery-ai = AI is defending the base and maintaining income for { $player }.
+ipx-recovery-return = { $player } is back in control.
+ipx-recovery-pause = Brief pause for { $player } to catch up · 5 s at most
+ipx-recovery-restored = Shared game state verified. Resuming play.
+ipx-recovery-rollback = Last valid checkpoint restored. Lost { $seconds } s of progress.
+ipx-recovery-failed = Verification failed. The match remains paused.
+ipx-recovery-aborted = Reconnect cancelled. You can try again.
+ipx-recovery-no-ticket = Could not save your reconnect key.
+ipx-recovery-orders-too-large = Too many orders at once. Try a smaller group.
+ipx-recovery-denied = Seat unavailable or proof invalid.
+
+## Display settings
+
+dialog-display-preview =
+    .title = Keep these display settings?
+    .text = The previous settings will be restored in 15 seconds.
+    .confirm = Keep
+    .cancel = Revert
+
+dialog-display-failed =
+    .title = Display settings
+    .text = Could not apply the new settings. The previous settings have been restored.
+
+## Saved matches and replays
+
+ipx-content-title = Incompatible saved game
+ipx-content-error = { $reason }
+ipx-replay-downloading = Downloading missing replay packages …
+ipx-library-public = Online library

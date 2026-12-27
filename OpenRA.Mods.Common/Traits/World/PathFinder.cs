@@ -41,6 +41,7 @@ namespace OpenRA.Mods.Common.Traits
 	public class PathFinder : IPathFinder, IWorldLoaded
 	{
 		public static readonly List<CPos> NoPath = [];
+		const int LongPathDistance = 96;
 
 		readonly World world;
 		readonly PathFinderInfo info;
@@ -146,6 +147,13 @@ namespace OpenRA.Mods.Common.Traits
 			if (accessibleTargets.Count == 0)
 				return NoPath;
 
+			// A reverse search from several destinations can visit the entire
+			// map if other units have enclosed the moving actor. Check for a
+			// small pocket at the actor's end before starting that search.
+			if (targetsList.Count > 1 && check != BlockedByActor.None && world.GetCustomMovementLayers().Length == 1 &&
+				IsEnclosed(self, locomotor, source, accessibleTargets, check, ignoreActor))
+				return NoPath;
+
 			// When checking if the source location is accessible, we must also ignore self.
 			// So that when it becomes a target, we don't consider the location blocked by ourselves!
 			List<CPos> path;
@@ -175,6 +183,35 @@ namespace OpenRA.Mods.Common.Traits
 			return path;
 		}
 
+		static bool IsEnclosed(Actor self, Locomotor locomotor, CPos source, List<CPos> targets,
+			BlockedByActor check, Actor ignoreActor)
+		{
+			// Deliberately ignore height steps and custom costs. This gives
+			// an upper bound on the reachable cells, including exits from an
+			// inaccessible source. Larger areas use the normal path search.
+			Span<CPos> cells = stackalloc CPos[32];
+			cells[0] = source;
+			var count = 1;
+			for (var i = 0; i < count; i++)
+				foreach (var direction in CVec.Directions)
+				{
+					var next = cells[i] + direction;
+					if (cells[..count].Contains(next) ||
+						locomotor.MovementCostToEnterCell(self, next, check, ignoreActor, true) == PathGraph.MovementCostForUnreachableCell)
+						continue;
+
+					cells[count++] = next;
+					if (count == cells.Length)
+						return false;
+				}
+
+			foreach (var target in targets)
+				if (cells[..count].Contains(target))
+					return false;
+
+			return true;
+		}
+
 		List<CPos> FindPathToTarget(
 			Actor self, List<CPos> sources, CPos target, BlockedByActor check,
 			Func<CPos, int> customCost, Actor ignoreActor, bool inReverse, bool laneBias)
@@ -189,6 +226,21 @@ namespace OpenRA.Mods.Common.Traits
 			if (!PathSearch.CellAllowsMovement(self.World, locomotor, target, customCost)
 				|| locomotor.MovementCostToEnterCell(self, target, check, ignoreActor, inReverse) == PathGraph.MovementCostForUnreachableCell)
 				return NoPath;
+
+			// The heuristic uses the fastest terrain even if it is only available
+			// in small patches. Keep normal route preferences for local movement,
+			// including multi-target searches with at least one nearby option.
+			var weight = HeuristicWeightPercentage;
+			if (customCost == null && locomotor.Info.LongPathHeuristicWeightPercentage >= 100 && locomotor.Info.LongPathHeuristicWeightPercentage != weight)
+			{
+				weight = locomotor.Info.LongPathHeuristicWeightPercentage;
+				foreach (var cell in sources)
+					if ((cell - target).LengthSquared < LongPathDistance * LongPathDistance)
+					{
+						weight = HeuristicWeightPercentage;
+						break;
+					}
+			}
 
 			// When searching from only one source cell, some optimizations are possible.
 			if (sources.Count == 1)
@@ -207,12 +259,12 @@ namespace OpenRA.Mods.Common.Traits
 
 				// Use a hierarchical path search, which performs a guided bidirectional search.
 				return GetHierarchicalPathFinder(locomotor, check, ignoreActor).FindPath(
-					self, source, target, check, HeuristicWeightPercentage, customCost, ignoreActor, inReverse, laneBias, pathFinderOverlay);
+					self, source, target, check, weight, customCost, ignoreActor, inReverse, laneBias, pathFinderOverlay);
 			}
 
 			// Use a hierarchical path search, which performs a guided unidirectional search.
 			return GetHierarchicalPathFinder(locomotor, check, ignoreActor).FindPath(
-				self, sources, target, check, HeuristicWeightPercentage, customCost, ignoreActor, inReverse, laneBias, pathFinderOverlay);
+				self, sources, target, check, weight, customCost, ignoreActor, inReverse, laneBias, pathFinderOverlay);
 		}
 
 		HierarchicalPathFinder GetHierarchicalPathFinder(Locomotor locomotor, BlockedByActor check, Actor ignoreActor)
@@ -282,6 +334,9 @@ namespace OpenRA.Mods.Common.Traits
 		{
 			return hierarchicalPathFindersBlockedByImmovableByLocomotor[locomotor].PathExists(source, target);
 		}
+
+		public Func<CPos, int?> EstimateDistances(Locomotor locomotor, CPos origin, bool inReverse = false) =>
+			hierarchicalPathFindersBlockedByImmovableByLocomotor[locomotor].EstimateDistances(origin, inReverse);
 
 		static Locomotor GetActorLocomotor(Actor self)
 		{

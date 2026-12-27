@@ -11,6 +11,7 @@
 
 using System.Collections.Frozen;
 using System.Collections.Generic;
+using OpenRA.Activities;
 using OpenRA.Mods.Common.Activities;
 using OpenRA.Mods.Common.Orders;
 using OpenRA.Primitives;
@@ -89,7 +90,8 @@ namespace OpenRA.Mods.Common.Traits
 					Info.EnterCursor,
 					Info.EnterBlockedCursor,
 					IsCorrectCargoType,
-					CanEnter);
+					CanEnter,
+					(passenger, target) => target.Trait<Cargo>().Info.NeutralGarrison && target.Trait<Cargo>().AcceptsOccupant(passenger));
 			}
 		}
 
@@ -174,15 +176,21 @@ namespace OpenRA.Mods.Common.Traits
 			if (order.Target.Type != TargetType.Actor)
 				return;
 
-			var targetActor = order.Target.Actor;
-			if (!CanEnter(targetActor))
-				return;
+			EnterTransport(self, order.Target.Actor, order.Queued);
+		}
 
-			if (!IsCorrectCargoType(targetActor))
-				return;
+		public bool CanBoard(Actor self, Actor host) =>
+			host != null && host != self && host.IsInWorld && !host.IsDead && Transport == null &&
+			CanEnter(host) && IsCorrectCargoType(host) && host.Trait<Cargo>().AcceptsOccupant(self);
 
-			self.QueueActivity(order.Queued, new RideTransport(self, order.Target, Info.TargetLineColor));
+		public Activity EnterTransport(Actor self, Actor host, bool queued)
+		{
+			if (!CanBoard(self, host))
+				return null;
+			var activity = new RideTransport(self, Target.FromActor(host), Info.TargetLineColor);
+			self.QueueActivity(queued, activity);
 			self.ShowTargetLines();
+			return activity;
 		}
 
 		public bool Reserve(Actor self, Cargo cargo)

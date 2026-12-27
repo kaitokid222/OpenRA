@@ -9,6 +9,7 @@
  */
 #endregion
 
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using OpenRA.Activities;
@@ -28,6 +29,11 @@ namespace OpenRA.Mods.Common.Activities
 		readonly bool assignTargetOnFirstRun;
 		readonly WDist unloadRange;
 		int delayBetweenUnloads = 0;
+
+		// Optional selection and confirmation. A passenger has exited only after
+		// its return to the world, not when it was removed from the manifest.
+		public Actor SelectedPassenger { get; set; }
+		public Action<Actor> PassengerReturned { get; set; }
 
 		Target destination;
 		bool takeOffAfterUnload;
@@ -92,7 +98,7 @@ namespace OpenRA.Mods.Common.Activities
 
 		public override bool Tick(Actor self)
 		{
-			if (IsCanceling || cargo.IsEmpty())
+			if (IsCanceling || cargo.IsEmpty() || (SelectedPassenger != null && !cargo.Passengers.Contains(SelectedPassenger)))
 				return true;
 
 			if (cargo.CanUnload())
@@ -107,7 +113,7 @@ namespace OpenRA.Mods.Common.Activities
 				foreach (var inu in notifiers)
 					inu.Unloading(self);
 
-				var actor = cargo.Peek();
+				var actor = SelectedPassenger ?? cargo.Peek();
 				var spawn = self.CenterPosition;
 
 				var exitSubCell = ChooseExitSubCell(actor);
@@ -118,7 +124,7 @@ namespace OpenRA.Mods.Common.Activities
 					return false;
 				}
 
-				cargo.Unload(self);
+				cargo.Unload(self, actor);
 				self.World.AddFrameEndTask(w =>
 				{
 					if (actor.Disposed)
@@ -133,10 +139,11 @@ namespace OpenRA.Mods.Common.Activities
 
 					passenger.OnBeforeAddedToWorld(actor);
 					w.Add(actor);
+					PassengerReturned?.Invoke(actor);
 				});
 			}
 
-			if (!unloadAll || !cargo.CanUnload())
+			if (SelectedPassenger != null || !unloadAll || !cargo.CanUnload())
 			{
 				if (cargo.Info.AfterUnloadDelay > 0)
 					QueueChild(new Wait(cargo.Info.AfterUnloadDelay, false));

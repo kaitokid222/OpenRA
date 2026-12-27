@@ -38,7 +38,7 @@ namespace OpenRA.Mods.Common.Widgets.Logic
 				Template = template;
 				Categories = template.Categories;
 				Tooltip = template.Id.ToString(NumberFormatInfo.CurrentInfo);
-				SearchTerms = [Tooltip];
+				SearchTerms = new[] { Tooltip }.Concat(Categories.Select(CategoryLabel)).ToArray();
 			}
 		}
 

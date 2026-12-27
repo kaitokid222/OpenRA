@@ -48,6 +48,7 @@ namespace OpenRA
 		public readonly bool NonCombatant = false;
 		public readonly bool Playable = true;
 		public readonly int ClientIndex;
+		internal readonly int InitialController;
 		public readonly CPos HomeLocation;
 		public readonly int Handicap;
 		public readonly PlayerReference PlayerReference;
@@ -126,7 +127,11 @@ namespace OpenRA
 			// Don't loop infinite
 			for (var i = 0; i <= 10 && selected.RandomFactionMembers.Count > 0; i++)
 			{
-				var faction = selected.RandomFactionMembers.Random(playerRandom);
+				var members = selected.RandomFactionMembers.Where(name => selectableFactions.Any(f => f.InternalName == name)).ToArray();
+				if (members.Length == 0)
+					throw new YamlException($"No allowed faction for {selected.InternalName}.");
+
+				var faction = members.Random(playerRandom);
 				selected = selectableFactions.FirstOrDefault(f => f.InternalName == faction);
 
 				if (selected == null)
@@ -167,7 +172,12 @@ namespace OpenRA
 				PlayerName = client.Name;
 
 				BotType = client.Bot;
-				Faction = ResolveFaction(world, client.Faction, playerRandom, !pr.LockFaction);
+				var bot = botInfos.FirstOrDefault(b => b.Type == BotType);
+				var factions = FactionInfo.Available(world.Map.Rules.Actors[SystemActors.World].TraitInfos<FactionInfo>(), pr, bot);
+				if (factions.Length == 0)
+					throw new YamlException($"No faction for player slot {pr.Name} and bot {BotType}.");
+
+				Faction = ResolveFaction(pr.LockFaction ? pr.Faction : client.Faction, factions, playerRandom, !pr.LockFaction);
 				DisplayFaction = ResolveDisplayFaction(world, client.Faction);
 
 				var assignSpawnPoints = world.WorldActor.TraitOrDefault<IAssignSpawnPoints>();
@@ -200,6 +210,7 @@ namespace OpenRA
 
 			// Set this property before running any Created callbacks on the player actor
 			IsBot = BotType != null;
+			InitialController = client?.IsBot == true ? client.BotControllerClientIndex : ClientIndex;
 
 			// Special case handling is required for the Player actor:
 			// Since Actor.Created would be called before PlayerActor is assigned here
@@ -213,8 +224,8 @@ namespace OpenRA
 			Shroud = PlayerActor.Trait<Shroud>();
 			FrozenActorLayer = PlayerActor.TraitOrDefault<FrozenActorLayer>();
 
-			// Enable the bot logic on the host
-			if (IsBot && Game.IsHost)
+			// A recoverable match may delegate the host's bot group to another seat.
+			if (IsBot && (world.HasRecovery ? world.LocallyControlled(this) : Game.IsHost))
 			{
 				var logic = PlayerActor.TraitsImplementing<IBot>().FirstOrDefault(b => b.Info.Type == BotType);
 				if (logic == null)
@@ -239,7 +250,7 @@ namespace OpenRA
 				var botInfo = botInfos.First(b => b.Type == BotType);
 				var botsOfSameType = World.Players.Where(c => c.BotType == BotType).ToArray();
 				return FluentProvider.GetMessage(EnumeratedBotName,
-					"name", FluentProvider.GetMessage(botInfo.Name),
+					"name", FluentProvider.TryGetMessage(botInfo.Name, out var name) ? name : botInfo.Name,
 					"number", botsOfSameType.IndexOf(this) + 1);
 			}
 

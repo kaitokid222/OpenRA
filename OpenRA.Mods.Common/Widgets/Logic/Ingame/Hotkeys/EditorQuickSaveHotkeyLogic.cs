@@ -9,6 +9,7 @@
  */
 #endregion
 
+using System;
 using System.Collections.Generic;
 using OpenRA.FileSystem;
 using OpenRA.Mods.Common.Lint;
@@ -38,6 +39,18 @@ namespace OpenRA.Mods.Common.Widgets.Logic.Ingame
 				return false;
 
 			var map = world.Map;
+			if (!SaveMapLogic.CanSaveInPlace(modData, map.Package?.Name))
+			{
+				var actors = world.WorldActor.Trait<EditorActorLayer>();
+				Ui.OpenWindow("SAVE_MAP_PANEL", new WidgetArgs()
+				{
+					{ "onSave", (Action<string>)(_ => { }) }, { "onExit", () => { } },
+					{ "world", world }, { "map", map }, { "actorDefinitions", actors.Save() },
+					{ "playerDefinitions", actors.Players.ToMiniYaml() }
+				});
+				return true;
+			}
+
 			void SaveMap(string combinedPath)
 			{
 				var editorActorLayer = world.WorldActor.Trait<EditorActorLayer>();

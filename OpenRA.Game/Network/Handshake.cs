@@ -48,6 +48,14 @@ namespace OpenRA.Network
 		public string Fingerprint;
 		public string AuthSignature;
 
+		// Seat keys are confined to the private handshake. Do not copy these to Session.Client.
+		public string Engine;
+		public string SeatPublicKey;
+		public string Match;
+		public string ResumeMap;
+		public int ResumeSlot = -1;
+		public string ResumeProof;
+
 		[FieldLoader.Ignore]
 		public Session.Client Client;
 
@@ -80,7 +88,11 @@ namespace OpenRA.Network
 			var data = new List<MiniYamlNode>
 			{
 				new("Handshake", null,
-					new[] { "Mod", "Version", "Password", "Fingerprint", "AuthSignature", "OrdersProtocol" }.Select(p => FieldSaver.SaveField(this, p)).ToList()),
+					new[]
+					{
+						"Mod", "Version", "Password", "Fingerprint", "AuthSignature", "OrdersProtocol",
+						"Engine", "SeatPublicKey", "Match", "ResumeMap", "ResumeSlot", "ResumeProof"
+					}.Select(p => FieldSaver.SaveField(this, p)).ToList()),
 				new("Client", FieldSaver.Save(Client))
 			};
 

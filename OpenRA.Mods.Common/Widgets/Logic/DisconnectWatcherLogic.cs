@@ -9,6 +9,7 @@
  */
 #endregion
 
+using System;
 using OpenRA.Network;
 using OpenRA.Widgets;
 
@@ -28,6 +29,15 @@ namespace OpenRA.Mods.Common.Widgets.Logic
 				if (disconnected || connection.ConnectionState != ConnectionState.NotConnected)
 					return;
 
+				var target = connection.ReturnTarget;
+				Action<string> retry = target == null ? null : _ => Game.RunAfterTick(() =>
+				{
+					Game.Disconnect();
+					Ui.ResetAll();
+					Game.LoadShellMap();
+					ConnectionLogic.Connect(target, "", () => { }, Game.Disconnect);
+				});
+
 				Game.RunAfterTick(() => Ui.OpenWindow("CONNECTIONFAILED_PANEL", new WidgetArgs
 				{
 					{ "orderManager", orderManager },
@@ -35,7 +45,7 @@ namespace OpenRA.Mods.Common.Widgets.Logic
 					{ "connection", connection },
 					{ "onAbort", null },
 					{ "onQuit", () => IngameMenuLogic.OnQuit(world) },
-					{ "onRetry", null }
+					{ "onRetry", retry }
 				}));
 
 				disconnected = true;

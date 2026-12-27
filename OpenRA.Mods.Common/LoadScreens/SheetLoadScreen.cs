@@ -35,6 +35,8 @@ namespace OpenRA.Mods.Common.LoadScreens
 
 		public abstract void DisplayInner(Renderer r, Sheet s, int density);
 
+		protected virtual IInputHandler InputHandler { get; } = new NullInputHandler();
+
 		public override void Display()
 		{
 			// Limit load screens to at most 5 FPS
@@ -80,7 +82,7 @@ namespace OpenRA.Mods.Common.LoadScreens
 
 			Game.Renderer.BeginUI();
 			DisplayInner(Game.Renderer, sheet, density);
-			Game.Renderer.EndFrame(new NullInputHandler());
+			Game.Renderer.EndFrame(InputHandler);
 
 			lastUpdate.Restart();
 		}

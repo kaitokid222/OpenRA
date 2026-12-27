@@ -440,6 +440,38 @@ namespace OpenRA.Mods.Common.Traits
 	[RequireExplicitImplementation]
 	public interface IProductionTimeModifierInfo : ITraitInfoInterface { int GetProductionTimeModifier(TechTree techTree, string queue); }
 
+	// One optional access point for dynamically granted modifiers. Percentages
+	// are kept separate to preserve native decimal accumulation and rounding.
+	public enum ModifierChannel { Damage, Firepower, Speed, Reload, Income }
+
+	public interface ILiveModifiers
+	{
+		int[] Percentages(ModifierChannel channel);
+		int ArmorPoints { get; }
+	}
+
+	public static class LiveModifiers
+	{
+		public static IEnumerable<int> WithLiveModifiers(this IEnumerable<int> existing, Actor self, ModifierChannel channel) =>
+			existing.WithLiveModifiers(self.TraitOrDefault<ILiveModifiers>(), channel);
+
+		// Called at the point of evaluation (e.g. firing). Never cache this
+		// sequence across ticks, as a world may grant or remove a modifier.
+		internal static IEnumerable<int> WithLiveModifiers(this IEnumerable<int> existing, ILiveModifiers live, ModifierChannel channel)
+		{
+			var extra = live?.Percentages(channel);
+			return extra is { Length: > 0 } ? Append(existing, extra) : existing;
+		}
+
+		static IEnumerable<int> Append(IEnumerable<int> existing, int[] extra)
+		{
+			foreach (var value in existing)
+				yield return value;
+			foreach (var value in extra)
+				yield return value;
+		}
+	}
+
 	[RequireExplicitImplementation]
 	public interface ICashTricklerModifier { int GetCashTricklerModifier(); }
 
@@ -451,6 +483,7 @@ namespace OpenRA.Mods.Common.Traits
 
 	[RequireExplicitImplementation]
 	public interface IFirepowerModifier { int GetFirepowerModifier(); }
+	public interface IFirepowerBonus { int FirepowerBonus { get; } }
 
 	[RequireExplicitImplementation]
 	public interface IReloadModifier { int GetReloadModifier(); }
@@ -929,6 +962,13 @@ namespace OpenRA.Mods.Common.Traits
 
 	public interface IPathFinder
 	{
+		/// <summary>
+		/// Estimate many route lengths in world units using the current immovable
+		/// obstacle graph. Use within one planning pass only. A null distance
+		/// means unreachable. In reverse, the origin must be a valid destination.
+		/// </summary>
+		Func<CPos, int?> EstimateDistances(Locomotor locomotor, CPos origin, bool inReverse = false);
+
 		/// <summary>
 		/// Calculates a path for the actor from multiple possible sources to target.
 		/// Returned path is *reversed* and given target to source.

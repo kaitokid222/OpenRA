@@ -200,14 +200,33 @@ namespace OpenRA.Mods.Common
 			return ExpandFootprint(cells, true);
 		}
 
-		public static int ApplyPercentageModifiers(int number, IEnumerable<int> percentages)
+		// A mod can grant many independent contributions at once. Keep the
+		// native decimal order and round only once. Saturate extreme intermediate
+		// values, but allow a later immunity (0%) to cancel the whole amount.
+		internal static decimal ScalePercent(decimal amount, int percent)
 		{
-			// See the comments of PR#6079 for a faster algorithm if this becomes a performance bottleneck
-			var a = (decimal)number;
-			foreach (var p in percentages)
-				a *= p / 100m;
+			const decimal Limit = 1000000000000000000m;
+			var result = amount * (percent / 100m);
+			return percent is >= -100 and <= 100 ? result : Math.Clamp(result, -Limit, Limit);
+		}
 
-			return (int)a;
+		public static int ApplyPercentageModifiers(int number, IEnumerable<int> percentages) =>
+			ApplyPercentageModifiers(number, percentages, null);
+
+		internal static int ApplyPercentageModifiers(int number, IEnumerable<int> percentages, int[] additional, int last = 100)
+		{
+			var value = (decimal)number;
+			foreach (var percent in percentages)
+				value = ScalePercent(value, percent);
+
+			if (additional != null)
+				foreach (var percent in additional)
+					value = ScalePercent(value, percent);
+
+			if (last != 100)
+				value = ScalePercent(value, last);
+
+			return (int)Math.Clamp(value, int.MinValue, int.MaxValue);
 		}
 
 		public static IEnumerable<CPos> RandomWalk(CPos p, MersenneTwister r)

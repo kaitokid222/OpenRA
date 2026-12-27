@@ -21,6 +21,9 @@ using Linguini.Syntax.Ast;
 using Linguini.Syntax.Parser;
 using OpenRA.Mods.Common.Scripting;
 using OpenRA.Mods.Common.Scripting.Global;
+using OpenRA.Mods.Common.Terrain;
+using OpenRA.Mods.Common.Traits;
+using OpenRA.Mods.Common.Widgets.Logic;
 using OpenRA.Scripting;
 using OpenRA.Traits;
 using OpenRA.Widgets;
@@ -41,14 +44,16 @@ namespace OpenRA.Mods.Common.Lint
 				emitWarning($"Empty key in map ftl files required by {context}");
 
 			var mapMessages = FieldLoader.GetValue<ImmutableArray<string>>("value", map.FluentMessageDefinitions.Value);
-			var modMessages = modData.Manifest.FluentMessages;
+			var modMessages = FluentTranslationResolver.ModMessages(modData);
+			mapMessages = FluentTranslationResolver.MapMessages(modData, map, mapMessages);
+			CheckTranslations(modData, map, usedKeys, emitError, emitWarning);
 
 			// For maps we don't warn on unused keys. They might be unused on *this* map,
 			// but the mod or another map may use them and we don't have sight of that.
 			CheckKeys(modMessages.Concat(mapMessages), map.Open, usedKeys, _ => false, emitError, emitWarning);
 
-			var modFluentBundle = new FluentBundle(modData.Manifest.FluentCulture, modMessages, modData.DefaultFileSystem, _ => { });
-			var mapFluentBundle = new FluentBundle(modData.Manifest.FluentCulture, mapMessages, map, error => emitError(error.Message));
+			var modFluentBundle = new FluentBundle(modData.Language, modMessages, modData.DefaultFileSystem, _ => { });
+			var mapFluentBundle = new FluentBundle(modData.Language, mapMessages, map, error => emitError(error.Message));
 
 			foreach (var group in usedKeys.KeysWithContext)
 			{
@@ -77,7 +82,8 @@ namespace OpenRA.Mods.Common.Lint
 			foreach (var context in usedKeys.EmptyKeyContexts)
 				emitWarning($"Empty key in mod translation files required by {context}");
 
-			var modMessages = modData.Manifest.FluentMessages.ToArray();
+			var modMessages = FluentTranslationResolver.ModMessages(modData);
+			CheckTranslations(modData, null, usedKeys, emitError, emitWarning);
 
 			// With the fully populated keys, check keys and variables are not missing and not unused across all language files.
 			var keyWithAttrs = CheckKeys(modMessages, modData.DefaultFileSystem.Open, usedKeys,
@@ -92,11 +98,48 @@ namespace OpenRA.Mods.Common.Lint
 						emitWarning($"Missing key `{group.Key}` in mod ftl files required by {context}");
 		}
 
+		static void CheckTranslations(ModData modData, Map map, Keys keys, Action<string> error, Action<string> warning)
+		{
+			var translations = modData.GetOrNull<FluentTranslations>();
+			if (translations == null)
+				return;
+
+			// The native pass already extracts reachable logic classes, widgets and rule references.
+			foreach (var language in translations.Languages.Where(l => l != "en"))
+			{
+				IEnumerable<string> paths = translations.Messages.GetValueOrDefault(language, []);
+				if (map?.FluentMessageDefinitions?.Value != null)
+				{
+					var files = FieldLoader.GetValue<ImmutableArray<string>>("value", map.FluentMessageDefinitions.Value);
+					paths = paths.Concat(FluentTranslationResolver.MapMessages(modData, map, files, language).Except(files));
+				}
+
+				var fileSystem = (OpenRA.FileSystem.IReadOnlyFileSystem)map ?? modData.DefaultFileSystem;
+				var translated = CheckKeys(paths, fileSystem.Open, keys, _ => false, error, warning);
+				foreach (var key in keys.KeysWithContext.Select(g => g.Key))
+					if (!translated.Contains(key))
+						error($"Missing {language} translation for `{key}`.");
+			}
+		}
+
 		static void ExtractRulesetFluentKeys(ModData modData, Ruleset rules, Keys keys)
 		{
+			if (rules.Catalog != null)
+				foreach (var key in rules.Catalog.FluentKeys)
+					keys.Add(key, new FluentReferenceAttribute(), "command catalog");
+
 			foreach (var actorInfo in rules.Actors)
 				foreach (var ti in actorInfo.Value.TraitInfos<TraitInfo>())
+				{
+					if (ti is MapEditorDataInfo { Categories: { } categories })
+						foreach (var category in categories)
+							AddCategoryKey(category, keys);
+
+					if (ti is ConquestVictoryConditionsInfo victory && FluentProvider.TryGetMessage(victory.Objective, out _))
+						keys.Add(victory.Objective, new FluentReferenceAttribute(), "victory objective");
+
 					ExtractFluentKeys(modData, ti, $"Actor `{actorInfo.Key}` trait {ti.GetType().Name[..^4]}", keys);
+				}
 
 			foreach (var w in rules.Weapons)
 				foreach (var wh in w.Value.Warheads)
@@ -183,6 +226,13 @@ namespace OpenRA.Mods.Common.Lint
 			return keys;
 		}
 
+		static void AddCategoryKey(string category, Keys keys)
+		{
+			var key = CommonSelectorLogic.CategoryKey(category);
+			if (FluentProvider.TryGetMessage(key, out _))
+				keys.Add(key, new FluentReferenceAttribute(), "editor category");
+		}
+
 		static Keys ExtractModFluentKeys(ModData modData)
 		{
 			var keys = new Keys();
@@ -222,6 +272,10 @@ namespace OpenRA.Mods.Common.Lint
 				ExtractFluentKeys(modData, terrainInfo, $"Tileset {terrainInfo.Id}", keys);
 
 			// Chrome
+			foreach (var terrain in modData.DefaultTerrainInfo.Values.OfType<ITemplatedTerrainInfo>())
+				foreach (var category in terrain.Templates.Values.SelectMany(t => t.Categories).Distinct())
+					AddCategoryKey(category, keys);
+
 			ExtractChromeFluentKeys(modData, keys);
 
 			return keys;

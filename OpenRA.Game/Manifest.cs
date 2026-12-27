@@ -55,7 +55,7 @@ namespace OpenRA
 		public readonly ModMetadata Metadata;
 		public readonly ImmutableArray<string>
 			Rules, ServerTraits,
-			Sequences, ModelSequences, Cursors, Chrome, ChromeLayout,
+			Sequences, ShellmapImages, ModelSequences, Cursors, Chrome, ChromeLayout,
 			Weapons, Voices, Notifications, Music, FluentMessages, TileSets,
 			ChromeMetrics, MapCompatibility, Missions, Hotkeys;
 
@@ -80,7 +80,7 @@ namespace OpenRA
 		static readonly FrozenSet<string> ReservedModuleNames = new HashSet<string>
 		{
 			"Include", "Metadata", "FileSystem", "MapFolders", "Rules",
-			"Sequences", "ModelSequences", "Cursors", "Chrome", "Assemblies", "ChromeLayout", "Weapons",
+			"Sequences", "ShellmapImages", "ModelSequences", "Cursors", "Chrome", "Assemblies", "ChromeLayout", "Weapons",
 			"Voices", "Notifications", "Music", "FluentMessages", "TileSets", "ChromeMetrics", "Missions", "Hotkeys",
 			"ServerTraits", "LoadScreen", "DefaultOrderGenerator", "SupportsMapsFrom", "SoundFormats", "SpriteFormats", "VideoFormats",
 			"SpriteSequenceFormat", "TerrainFormat", "RequiresMods", "PackageFormats", "AllowUnusedFluentMessagesInExternalPackages", "RendererConstants"
@@ -123,6 +123,7 @@ namespace OpenRA
 
 			Rules = YamlList(yaml, "Rules");
 			Sequences = YamlList(yaml, "Sequences");
+			ShellmapImages = YamlList(yaml, "ShellmapImages");
 			ModelSequences = YamlList(yaml, "ModelSequences");
 			Cursors = YamlList(yaml, "Cursors");
 			Chrome = YamlList(yaml, "Chrome");

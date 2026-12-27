@@ -59,7 +59,7 @@ namespace OpenRA.Mods.Common.Traits
 
 		void INotifyCreated.Created(Actor self)
 		{
-			autoBounds = self.TraitsImplementing<IAutoMouseBounds>().ToArray();
+			autoBounds = self.TraitsImplementing<IAutoMouseBounds>().OrderByDescending(b => b.AutoBoundsPriority).ToArray();
 		}
 
 		Rectangle AutoBounds(Actor self, WorldRenderer wr)

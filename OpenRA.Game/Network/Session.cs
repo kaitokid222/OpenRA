@@ -140,7 +140,21 @@ namespace OpenRA.Network
 			public string Location;
 			public ConnectionQuality ConnectionQuality = ConnectionQuality.Good;
 
+			// Display only. Never serialize process-local timestamps with the lobby.
+			[FieldLoader.Ignore]
+			int? averagePing;
+			[FieldLoader.Ignore]
+			long pingExpires;
+			public int? AveragePing => State != ClientState.Disconnected && Game.RunTime < pingExpires ? averagePing : null;
+
+			internal void UpdatePing(int? milliseconds)
+			{
+				averagePing = milliseconds;
+				pingExpires = Game.RunTime + 12000; // Allow two five-second reports plus jitter.
+			}
+
 			public ClientState State = ClientState.Invalid;
+			public int PackageConfirmed;
 			public int Team;
 			public int Handicap;
 			public string Slot; // Slot ID, or null for observer
@@ -208,6 +222,13 @@ namespace OpenRA.Network
 		{
 			public string ServerName;
 			public string Map;
+			public string PackageSelection;
+			public string PackageRuntime;
+			public int PackageRevision;
+			public string PackageError;
+
+			// A campaign launch is explicit session metadata, independent of the map content.
+			public string CampaignMission;
 			public MapStatus MapStatus;
 			public int RandomSeed = 0;
 			public bool AllowSpectators = true;
@@ -217,6 +238,9 @@ namespace OpenRA.Network
 			public bool EnableGameSaves;
 			public bool EnableSyncReports;
 			public bool Dedicated;
+
+			// Non-zero only for the versioned recovery transport.
+			public int RecoveryInterval;
 
 			// 120ms network frame interval for 40ms local tick
 			public int NetFrameInterval = 3;

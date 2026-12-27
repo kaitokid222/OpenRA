@@ -58,6 +58,9 @@ namespace OpenRA.Mods.Common.Traits
 		[Desc("LineBuildNode 'Types' to attach to.")]
 		public readonly FrozenSet<string> NodeTypes = new HashSet<string> { "wall" }.ToFrozenSet();
 
+		[Desc("Only fill gaps to nodes owned by the player placing this building.")]
+		public readonly bool RequireOwnedNodes = false;
+
 		[ActorReference(typeof(LineBuildInfo))]
 		[Desc("Actor type for line-built segments (defaults to same actor).")]
 		public readonly string SegmentType = null;

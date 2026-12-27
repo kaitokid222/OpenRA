@@ -60,8 +60,15 @@ namespace OpenRA
 		int CurrentDisplay { get; }
 		bool HasInputFocus { get; }
 		bool IsSuspended { get; }
+		WindowMode WindowMode { get; }
+		bool IsMaximized { get; }
 
 		event Action<float, float, float, float> OnWindowScaleChanged;
+		event Action OnWindowSizeChanged;
+		void ApplyWindowSettings(GraphicSettings settings);
+		bool ConfigureWindowChrome(int titleHeight, int buttonsWidth);
+		void MinimizeWindow();
+		void ToggleWindowMaximized();
 
 		void PumpInput(IInputHandler inputHandler);
 		string GetClipboardText();
@@ -82,6 +89,8 @@ namespace OpenRA
 		GLProfile[] SupportedGLProfiles { get; }
 	}
 
+	public enum SilhouettePass { Disabled, MarkVisible, DrawHidden }
+
 	public interface IGraphicsContext : IDisposable
 	{
 		IVertexBuffer<T> CreateEmptyVertexBuffer<T>(int size) where T : struct;
@@ -101,6 +110,7 @@ namespace OpenRA
 		void EnableDepthBuffer();
 		void DisableDepthBuffer();
 		void ClearDepthBuffer();
+		void SetSilhouettePass(SilhouettePass pass, byte reference);
 		void SetBlendMode(BlendMode mode);
 		void SetVSyncEnabled(bool enabled);
 		string GLVersion { get; }

@@ -59,7 +59,7 @@ namespace OpenRA
 		Size lastWorldViewportSize;
 
 		public Size WorldFrameBufferSize => worldSheet.Size;
-		public int WorldDownscaleFactor { get; private set; } = 1;
+		public float WorldDownscaleFactor { get; private set; } = 1;
 
 		/// <summary>
 		/// Copies and returns the currently rendered state as a temporary texture.
@@ -75,6 +75,7 @@ namespace OpenRA
 		readonly IPlatform platform;
 
 		float depthMargin;
+		bool highResolutionWorld;
 
 		Size lastBufferSize = new(-1, -1);
 
@@ -156,9 +157,10 @@ namespace OpenRA
 			};
 		}
 
-		public void SetDepthMargin(float depthMargin)
+		public void SetDepthMargin(float depthMargin, bool highResolutionWorld = false)
 		{
 			this.depthMargin = depthMargin;
+			this.highResolutionWorld = highResolutionWorld;
 		}
 
 		void BeginFrame()
@@ -207,7 +209,14 @@ namespace OpenRA
 			// twice the window surface size, which strikes a reasonable balance between rendering quality and performance.
 			// Mods that use the depth buffer must instead limit their artwork resolution or maximum zoom-out levels.
 			Size worldBufferSize;
-			if (depthMargin == 0)
+			if (highResolutionWorld)
+			{
+				// Budget for native output or the furthest zoom-out, whichever is larger.
+				// Allocating twice the largest spectator viewport would waste VRAM.
+				worldBufferSize = new Size(Math.Max(size.Width, NativeResolution.Width),
+					Math.Max(size.Height, NativeResolution.Height)).NextPowerOf2();
+			}
+			else if (depthMargin == 0)
 			{
 				var surfaceSize = Window.SurfaceSize;
 				worldBufferSize = new Size(Math.Min(size.Width, 2 * surfaceSize.Width), Math.Min(size.Height, 2 * surfaceSize.Height)).NextPowerOf2();
@@ -259,8 +268,11 @@ namespace OpenRA
 				while (vw / WorldDownscaleFactor > bw || vh / WorldDownscaleFactor > bh)
 					WorldDownscaleFactor++;
 
+				if (highResolutionWorld && vw < NativeResolution.Width && vh < NativeResolution.Height)
+					WorldDownscaleFactor = Math.Max(.5f, Math.Max((float)vw / NativeResolution.Width, (float)vh / NativeResolution.Height));
+
 				// We need to add 1 to scroll in order to handle interpixel 0-0.99 fractionalOffset.
-				var s = new Size(vw / WorldDownscaleFactor + 1, vh / WorldDownscaleFactor + 1);
+				var s = new Size((int)MathF.Round(vw / WorldDownscaleFactor) + 1, (int)MathF.Round(vh / WorldDownscaleFactor) + 1);
 				var fractionalOffset = centerLocation.ToVector2() - viewportLocation;
 
 				// If scaling by an integer factor (including 1:1) we must round the offset
@@ -303,7 +315,7 @@ namespace OpenRA
 					(int)(-screenSprite.Bounds.Height / scale) / (worldSprite.Size.Y - 1),
 					1f);
 
-				SpriteRenderer.EnablePixelArtScaling(true);
+				SpriteRenderer.EnablePixelArtScaling(!highResolutionWorld);
 				RgbaSpriteRenderer.DrawSprite(worldSprite, Vector3.Zero, bufferScale);
 				Flush();
 				SpriteRenderer.EnablePixelArtScaling(false);
@@ -388,6 +400,29 @@ namespace OpenRA
 		public Size NativeResolution => Window.NativeWindowSize;
 		public float WindowScale => Window.EffectiveWindowScale;
 		public float NativeWindowScale => Window.NativeWindowScale;
+		public WindowMode WindowMode => Window.WindowMode;
+		public bool IsWindowMaximized => Window.IsMaximized;
+		int windowTitleHeight;
+		bool customWindowChrome;
+		public bool ConfigureWindowChrome(int titleHeight, int buttonsWidth)
+		{
+			windowTitleHeight = titleHeight;
+			customWindowChrome = Window.ConfigureWindowChrome(titleHeight, buttonsWidth);
+			OpenRA.Widgets.Ui.SetWindowTopInset(customWindowChrome && WindowMode == WindowMode.Windowed ? titleHeight : 0);
+			return customWindowChrome;
+		}
+
+		public void MinimizeWindow() => Window.MinimizeWindow();
+		public void ToggleWindowMaximized() => Window.ToggleWindowMaximized();
+		public void ApplyWindowSettings(GraphicSettings settings)
+		{
+			Window.ApplyWindowSettings(settings);
+			SetUIScale(settings.UIScale);
+			SetVSyncEnabled(settings.VSync);
+			OpenRA.Widgets.Ui.SetWindowTopInset(customWindowChrome && WindowMode == WindowMode.Windowed ? windowTitleHeight : 0);
+			OpenRA.Widgets.Ui.Relayout();
+		}
+
 		public GLProfile GLProfile => Window.GLProfile;
 		public GLProfile[] SupportedGLProfiles => Window.SupportedGLProfiles;
 
@@ -421,6 +456,17 @@ namespace OpenRA
 			return Context.CreateVertexBuffer(data, dynamic);
 		}
 
+		public IIndexBuffer CreateIndexBuffer(uint[] indices)
+		{
+			return Context.CreateIndexBuffer(indices);
+		}
+
+		Rectangle WorldScissor(Rectangle rect) => Rectangle.FromLTRB(
+			(int)MathF.Floor(rect.Left / WorldDownscaleFactor),
+			(int)MathF.Floor(rect.Top / WorldDownscaleFactor),
+			(int)MathF.Ceiling(rect.Right / WorldDownscaleFactor),
+			(int)MathF.Ceiling(rect.Bottom / WorldDownscaleFactor));
+
 		public void EnableScissor(Rectangle rect)
 		{
 			// Must remain inside the current scissor rect
@@ -431,12 +477,7 @@ namespace OpenRA
 
 			if (renderType == RenderType.World)
 			{
-				var r = Rectangle.FromLTRB(
-					rect.Left / WorldDownscaleFactor,
-					rect.Top / WorldDownscaleFactor,
-					(rect.Right + WorldDownscaleFactor - 1) / WorldDownscaleFactor,
-					(rect.Bottom + WorldDownscaleFactor - 1) / WorldDownscaleFactor);
-				worldBuffer.EnableScissor(r);
+				worldBuffer.EnableScissor(WorldScissor(rect));
 			}
 			else
 				Context.EnableScissor(rect.X, rect.Y, rect.Width, rect.Height);
@@ -455,12 +496,7 @@ namespace OpenRA
 				if (scissorState.Count > 0)
 				{
 					var rect = scissorState.Peek();
-					var r = Rectangle.FromLTRB(
-						rect.Left / WorldDownscaleFactor,
-						rect.Top / WorldDownscaleFactor,
-						(rect.Right + WorldDownscaleFactor - 1) / WorldDownscaleFactor,
-						(rect.Bottom + WorldDownscaleFactor - 1) / WorldDownscaleFactor);
-					worldBuffer.EnableScissor(r);
+					worldBuffer.EnableScissor(WorldScissor(rect));
 				}
 				else
 					worldBuffer.DisableScissor();

@@ -190,7 +190,7 @@ namespace OpenRA.Mods.Common.Projectiles
 	}
 
 	// TODO: double check square roots!!!
-	public class Missile : IProjectile, ISync
+	public class Missile : IProjectile, IGuidedProjectile, ISync, IRecoveryState
 	{
 		enum States
 		{
@@ -246,6 +246,31 @@ namespace OpenRA.Mods.Common.Projectiles
 
 		[VerifySync]
 		int vFacing;
+
+		void IRecoveryState.WriteRecoveryState(System.IO.BinaryWriter w)
+		{
+			w.Write(args.SourceActor?.ActorID ?? uint.MaxValue);
+			w.Write(args.GuidedTarget.Actor?.ActorID ?? uint.MaxValue);
+			w.Write(ticks);
+			w.Write((byte)state);
+			w.Write(targetPassedBy);
+			w.Write(lockOn);
+			w.Write(allowPassBy);
+			w.Write(targetPosition.X);
+			w.Write(targetPosition.Y);
+			w.Write(targetPosition.Z);
+			foreach (var v in new[] { offset, tarVel, predVel, velocity })
+			{
+				w.Write(v.X);
+				w.Write(v.Y);
+				w.Write(v.Z);
+			}
+
+			w.Write(speed);
+			w.Write(loopRadius);
+			w.Write(distanceCovered.Length);
+			w.Write(rangeLimit.Length);
+		}
 
 		public Missile(MissileInfo info, ProjectileArgs args)
 		{
@@ -927,6 +952,23 @@ namespace OpenRA.Mods.Common.Projectiles
 				Explode(world);
 		}
 
+		bool IGuidedProjectile.TryRedirect(in Target target)
+		{
+			if (!lockOn || (rangeLimit >= WDist.Zero && distanceCovered > rangeLimit) ||
+				target.Type != TargetType.Actor || !target.IsValidFor(args.SourceActor) ||
+				!args.Weapon.IsValidAgainst(target, args.SourceActor.World, args.SourceActor))
+				return false;
+
+			args.GuidedTarget = target;
+			targetPosition = (args.Weapon.TargetActorCenter ? target.CenterPosition :
+				target.Positions.ClosestToIgnoringPath(args.Source)) + new WVec(WDist.Zero, WDist.Zero, info.AirburstAltitude);
+			tarVel = predVel = WVec.Zero;
+			targetPassedBy = allowPassBy = false;
+			if (state == States.Hitting)
+				state = States.Homing;
+			return true;
+		}
+
 		void Explode(World world)
 		{
 			if (info.ContrailLength > 0)
@@ -936,7 +978,10 @@ namespace OpenRA.Mods.Common.Projectiles
 
 			// Don't blow up in our launcher's face!
 			if (ticks <= info.Arm)
+			{
+				args.Observer?.Ended();
 				return;
+			}
 
 			var warheadArgs = new WarheadArgs(args)
 			{

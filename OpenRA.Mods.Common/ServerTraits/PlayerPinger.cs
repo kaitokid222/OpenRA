@@ -66,7 +66,10 @@ namespace OpenRA.Mods.Common.Server
 
 						if (c.TimeSinceLastResponse < ConnTimeout)
 						{
-							if (!c.TimeoutMessageShown && c.TimeSinceLastResponse > PingInterval * 2)
+							// Recreating a map briefly occupies the clients' game threads.
+							// Keep the normal timeout and its countdown, without an
+							// early connection warning during a known world load.
+							if (!server.LoadingRecoveryWorld && !c.TimeoutMessageShown && c.TimeSinceLastResponse > PingInterval * 2)
 							{
 								server.SendFluentMessage(ConnectionProblems, "player", client.Name);
 								c.TimeoutMessageShown = true;

@@ -238,6 +238,7 @@ namespace OpenRA.Mods.Common.Traits
 		IAircraftCenterPositionOffset[] positionOffsets;
 		IDisposable reservation;
 		IEnumerable<int> speedModifiers;
+		ILiveModifiers liveModifiers;
 		INotifyMoving[] notifyMoving;
 		INotifyCenterPositionChanged[] notifyCenterPositionChanged;
 		IOverrideAircraftLanding overrideAircraftLanding;
@@ -279,7 +280,7 @@ namespace OpenRA.Mods.Common.Traits
 
 			var turnSpeed = isIdleTurn ? IdleTurnSpeed ?? TurnSpeed : TurnSpeed;
 
-			return new WAngle(Util.ApplyPercentageModifiers(turnSpeed.Angle, speedModifiers).Clamp(1, 1024));
+			return new WAngle(ApplySpeedModifiers(turnSpeed.Angle).Clamp(1, 1024));
 		}
 
 		public Actor ReservedActor { get; private set; }
@@ -360,6 +361,7 @@ namespace OpenRA.Mods.Common.Traits
 		{
 			repairable = self.TraitOrDefault<Repairable>();
 			rearmable = self.TraitOrDefault<Rearmable>();
+			liveModifiers = self.TraitOrDefault<ILiveModifiers>();
 			speedModifiers = self.TraitsImplementing<ISpeedModifier>().ToArray().Select(sm => sm.GetSpeedModifier());
 			cachedPosition = self.CenterPosition;
 			notifyMoving = self.TraitsImplementing<INotifyMoving>().ToArray();
@@ -616,9 +618,12 @@ namespace OpenRA.Mods.Common.Traits
 			return allowedToEnterRearmer || allowedToEnterRepairer;
 		}
 
-		public int MovementSpeed => !IsTraitDisabled && !IsTraitPaused ? Util.ApplyPercentageModifiers(Info.Speed, speedModifiers) : 0;
+		int ApplySpeedModifiers(int speed) =>
+			Util.ApplyPercentageModifiers(speed, speedModifiers, liveModifiers?.Percentages(ModifierChannel.Speed));
+
+		public int MovementSpeed => !IsTraitDisabled && !IsTraitPaused ? ApplySpeedModifiers(Info.Speed) : 0;
 		public int IdleMovementSpeed => Info.IdleSpeed < 0 ? MovementSpeed :
-			!IsTraitDisabled && !IsTraitPaused ? Util.ApplyPercentageModifiers(Info.IdleSpeed, speedModifiers) : 0;
+			!IsTraitDisabled && !IsTraitPaused ? ApplySpeedModifiers(Info.IdleSpeed) : 0;
 
 		public (CPos Cell, SubCell SubCell)[] OccupiedCells()
 		{

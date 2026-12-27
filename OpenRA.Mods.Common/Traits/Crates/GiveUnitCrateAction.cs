@@ -31,6 +31,9 @@ namespace OpenRA.Mods.Common.Traits
 		[Desc("Override the owner of the newly spawned unit: e.g. Creeps or Neutral")]
 		public readonly string Owner = null;
 
+		[Desc("Spawn on empty cells only. If the last cell fills before placement, grant the crate's cash reward instead.")]
+		public readonly bool CashFallback = false;
+
 		public override object Create(ActorInitializer init) { return new GiveUnitCrateAction(init.Self, this); }
 	}
 
@@ -80,8 +83,11 @@ namespace OpenRA.Mods.Common.Traits
 
 		public override void Activate(Actor collector)
 		{
+			// The crate is disposed before the frame-end placement runs.
+			var cash = info.CashFallback ? self.Trait<GiveCashCrateAction>() : null;
 			collector.World.AddFrameEndTask(w =>
 			{
+				var placed = false;
 				var pathFinder = w.WorldActor.TraitOrDefault<IPathFinder>();
 				var locomotorsByName = w.WorldActor.TraitsImplementing<Locomotor>().ToDictionary(l => l.Info.Name);
 				foreach (var unit in info.Units)
@@ -98,11 +104,21 @@ namespace OpenRA.Mods.Common.Traits
 						// Set the subcell and make sure to crush actors beneath.
 						var positionable = actor.OccupiesSpace as IPositionable;
 						positionable.SetPosition(actor, location.Value, positionable.GetAvailableSubCell(location.Value, ignoreActor: actor));
+						placed = true;
 					}
+				}
+
+				if (cash != null)
+				{
+					if (placed)
+						base.Activate(collector);
+					else
+						cash.Activate(collector);
 				}
 			});
 
-			base.Activate(collector);
+			if (cash == null)
+				base.Activate(collector);
 		}
 
 		IEnumerable<CPos> GetSuitableCells(CPos near, string unitName, IPathFinder pathFinder, Dictionary<string, Locomotor> locomotorsByName)
@@ -122,6 +138,9 @@ namespace OpenRA.Mods.Common.Traits
 				for (var j = -1; j <= 1; j++)
 				{
 					var cell = near + new CVec(i, j);
+					if (info.CashFallback && self.World.ActorMap.AnyActorsAt(cell))
+						continue;
+
 					if (ip.CanEnterCell(self.World, self, cell) &&
 						(locomotor == null || pathFinder.PathMightExistForLocomotorBlockedByImmovable(locomotor, cell, near)))
 						yield return near + new CVec(i, j);

@@ -216,7 +216,8 @@ namespace OpenRA.Mods.Common.Widgets.Logic
 				ownerDropdown.GetColor = () => selectedOwner.Color;
 				ownerDropdown.OnClick = () =>
 				{
-					var owners = editorActorLayer.Players.Players.Values.OrderBy(p => p.Name);
+					var owners = editorActorLayer.Players.Players.Values
+						.Where(p => editorActorLayer.PlacementOwner(SelectedActor.Info, p) == p).OrderBy(p => p.Name);
 					ownerDropdown.ShowDropDown("LABEL_DROPDOWN_TEMPLATE", 270, owners, SetupItem);
 				};
 

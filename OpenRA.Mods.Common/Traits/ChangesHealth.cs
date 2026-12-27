@@ -63,7 +63,7 @@ namespace OpenRA.Mods.Common.Traits
 				return;
 
 			// Cast to long to avoid overflow when multiplying by the health
-			if (health.HP >= Info.StartIfBelow * (long)health.MaxHP / 100)
+			if (health.MilliHP >= Info.StartIfBelow * health.MaxMilliHP / 100)
 				return;
 
 			if (damageTicks > 0)
@@ -76,8 +76,8 @@ namespace OpenRA.Mods.Common.Traits
 			{
 				ticks = Info.Delay;
 
-				// Cast to long to avoid overflow when multiplying by the health
-				self.InflictDamage(self, new Damage((int)-(Info.Step + Info.PercentageStep * (long)health.MaxHP / 100), Info.DamageTypes));
+				var step = (long)Info.Step * Damage.Scale + Info.PercentageStep * health.MaxMilliHP / 100;
+				self.InflictDamage(self, Damage.FromMilli(-step, Info.DamageTypes));
 			}
 		}
 

@@ -125,6 +125,13 @@ namespace OpenRA.Mods.Common.Widgets
 			Scroll(0);
 		}
 
+		public override void Relayout()
+		{
+			base.Relayout();
+			Layout.AdjustChildren();
+			Scroll(0);
+		}
+
 		public override void AddChild(Widget child)
 		{
 			// Initial setup of margins/height

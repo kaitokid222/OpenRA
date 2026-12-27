@@ -170,12 +170,14 @@ namespace OpenRA.Network
 
 				case "StartGame":
 				{
-					if (Game.ModData.MapCache[orderManager.LobbyInfo.GlobalSettings.Map].Status != MapStatus.Available)
+					var gs = orderManager.LobbyInfo.GlobalSettings;
+					if (!MapTransfer.Compatible(Game.ModData.MapCache, gs.Map, gs.PackageSelection, gs.PackageRuntime, out var reason))
 					{
 						Game.Disconnect();
 						Game.LoadShellMap();
 
-						// TODO: After adding a startup error dialog, notify the replay load failure.
+						Log.Write("client", reason);
+						TextNotificationsManager.AddSystemLine(reason);
 						break;
 					}
 
@@ -195,6 +197,8 @@ namespace OpenRA.Network
 					else
 						TextNotificationsManager.AddSystemLine(GameStarted);
 
+					if (orderManager.Connection is NetworkConnection loading)
+						loading.CanReportLoad = (order.ExtraData & NetworkConnection.LoadProgressSupported) != 0;
 					Game.StartGame(orderManager.LobbyInfo.GlobalSettings.Map, WorldType.Regular);
 					break;
 				}
@@ -237,6 +241,9 @@ namespace OpenRA.Network
 
 				case "HandshakeRequest":
 				{
+					if (orderManager.Connection is ReplayConnection)
+						break;
+
 					// Switch to the server's mod if we need and are able to
 					var mod = Game.ModData.Manifest;
 					var request = HandshakeRequest.Deserialize(order.TargetString, order.OrderString);
@@ -274,11 +281,15 @@ namespace OpenRA.Network
 						Version = mod.Metadata.Version,
 						Password = CurrentServerSettings.Password,
 						Fingerprint = localProfile.Fingerprint,
-						OrdersProtocol = ProtocolVersion.Orders
+						OrdersProtocol = ProtocolVersion.Orders,
+						Engine = Game.EngineVersion
 					};
 
 					if (request.AuthToken != null && response.Fingerprint != null)
 						response.AuthSignature = localProfile.Sign(request.AuthToken);
+
+					if (orderManager.Connection is NetworkConnection network)
+						network.PrepareSeat(response, request.AuthToken);
 
 					orderManager.IssueOrder(new Order("HandshakeResponse", null, false)
 					{
@@ -305,9 +316,21 @@ namespace OpenRA.Network
 					break;
 				}
 
+				case "PackagePart":
+#if IRONPOINTX
+					if (clientId == 0 && orderManager.Connection is NetworkConnection)
+						orderManager.Packages.Part(order.TargetString);
+#endif
+					break;
+
 				case "SyncInfo":
 				{
 					orderManager.LobbyInfo = Session.Deserialize(order.TargetString, order.OrderString);
+					if (!orderManager.GameStarted && orderManager.Connection is NetworkConnection network)
+						network.OriginalLobby = order.TargetString;
+#if IRONPOINTX
+					orderManager.Packages.Observe();
+#endif
 					Game.SyncLobbyInfo();
 					break;
 				}
@@ -357,22 +380,37 @@ namespace OpenRA.Network
 							orderManager.LobbyInfo.GlobalSettings = Session.Global.Deserialize(node.Value);
 					}
 
+#if IRONPOINTX
+					orderManager.Packages.Observe();
+#endif
 					Game.SyncLobbyInfo();
 					break;
 				}
 
 				case "SyncConnectionQuality":
 				{
+					if (clientId != 0)
+						break;
+
+					// Each report replaces the previous snapshot, including absent seats.
+					foreach (var peer in orderManager.LobbyInfo.NonBotClients)
+						peer.UpdatePing(null);
+
 					var nodes = MiniYaml.FromString(order.TargetString, order.OrderString);
 					foreach (var node in nodes)
 					{
 						var strings = node.Key.Split('@');
+						if (strings.Length != 2 || !Exts.TryParseInt32Invariant(strings[1], out var index))
+							continue;
+
+						var client = orderManager.LobbyInfo.ClientWithIndex(index);
+						if (client == null)
+							continue;
+
 						if (strings[0] == "ConnectionQuality")
-						{
-							var client = orderManager.LobbyInfo.Clients.FirstOrDefault(c => c.Index == Exts.ParseInt32Invariant(strings[1]));
-							if (client != null)
-								client.ConnectionQuality = FieldLoader.GetValue<Session.ConnectionQuality>("ConnectionQuality", node.Value.Value);
-						}
+							client.ConnectionQuality = FieldLoader.GetValue<Session.ConnectionQuality>("ConnectionQuality", node.Value.Value);
+						else if (strings[0] == "AveragePing" && !client.IsBot && Exts.TryParseInt32Invariant(node.Value.Value, out var ping) && ping >= 0)
+							client.UpdatePing(ping);
 					}
 
 					break;
@@ -403,15 +441,38 @@ namespace OpenRA.Network
 					if (world == null)
 						break;
 
-					if (order.GroupedActors == null)
-						ResolveOrder(order, world, orderManager, clientId);
-					else
-						foreach (var subject in order.GroupedActors)
-							ResolveOrder(Order.FromGroupedOrder(order, subject), world, orderManager, clientId);
+					ResolveActorOrders(orderManager, world, clientId, order);
 
 					break;
 				}
 			}
+		}
+
+		// A gameplay packet cannot enter the immediate lobby, authentication
+		// or game-start handlers, even when the player owns client index zero.
+		internal static void ProcessWorldOrder(OrderManager orderManager, World world, int clientId, Order order)
+		{
+			if (order.Type != OrderType.Fields)
+				return;
+
+			if (order.OrderString == "PauseGame")
+			{
+				if (order.TargetString == "Pause" || order.TargetString == "UnPause")
+					ProcessOrder(orderManager, world, clientId, order);
+
+				return;
+			}
+
+			ResolveActorOrders(orderManager, world, clientId, order);
+		}
+
+		static void ResolveActorOrders(OrderManager orderManager, World world, int clientId, Order order)
+		{
+			if (order.GroupedActors == null)
+				ResolveOrder(order, world, orderManager, clientId);
+			else
+				foreach (var subject in order.GroupedActors)
+					ResolveOrder(Order.FromGroupedOrder(order, subject), world, orderManager, clientId);
 		}
 
 		static void ResolveOrder(Order order, World world, OrderManager orderManager, int clientId)

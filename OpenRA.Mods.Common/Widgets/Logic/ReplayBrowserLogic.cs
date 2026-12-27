@@ -150,7 +150,8 @@ namespace OpenRA.Mods.Common.Widgets.Logic
 				ThreadPool.QueueUserWorkItem(_ => LoadReplays(dir, template));
 
 			var watch = panel.Get<ButtonWidget>("WATCH_BUTTON");
-			watch.IsDisabled = () => selectedReplay == null || map.Status != MapStatus.Available;
+			watch.IsDisabled = () => selectedReplay == null || (map.Status != MapStatus.Available &&
+				string.IsNullOrEmpty(selectedReplay.GameInfo.PackageSelection));
 			watch.OnClick = WatchReplay;
 
 			var mapPreviewRoot = panel.Get("MAP_PREVIEW_ROOT");
@@ -713,7 +714,8 @@ namespace OpenRA.Mods.Common.Widgets.Logic
 
 			try
 			{
-				if (map.Status == MapStatus.Unavailable && Game.Settings.Game.AllowDownloading)
+				if (map.Status == MapStatus.Unavailable && string.IsNullOrEmpty(replay.GameInfo.PackageSelection) &&
+					Game.Settings.Game.AllowDownloading)
 					modData.MapCache.QueryRemoteMapDetails(services.MapRepository, [map.Uid]);
 
 				var players = replay.GameInfo.Players
@@ -777,14 +779,15 @@ namespace OpenRA.Mods.Common.Widgets.Logic
 
 		void WatchReplay()
 		{
-			if (selectedReplay != null && ReplayUtils.PromptConfirmReplayCompatibility(selectedReplay, modData))
+			if (selectedReplay == null)
+				return;
+
+			ReplayUtils.TryJoinReplay(selectedReplay, modData, null, onJoined: () =>
 			{
 				cancelLoadingReplays = true;
 
 				DiscordService.UpdateStatus(DiscordState.WatchingReplay);
-
-				Game.JoinReplay(selectedReplay.FilePath);
-			}
+			});
 		}
 
 		void AddReplay(ReplayMetadata replay, ScrollItemWidget template)

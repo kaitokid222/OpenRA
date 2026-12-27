@@ -19,10 +19,26 @@ using OpenRA.Traits;
 
 namespace OpenRA.GameRules
 {
+	// Optional per-shot observation. A mod can associate its own synchronized
+	// identity with a native projectile without replacing its flight or damage.
+	public interface IProjectileObserver
+	{
+		void Launched(IProjectile projectile);
+		void Impact(in Target target, WarheadArgs args);
+		void Ended();
+	}
+
+	public interface IGuidedProjectile
+	{
+		bool TryRedirect(in Target target);
+	}
+
 	public class ProjectileArgs
 	{
+		public IProjectileObserver Observer;
 		public WeaponInfo Weapon;
 		public int[] DamageModifiers;
+		public int DamageBonus;
 		public int[] InaccuracyModifiers;
 		public int[] RangeModifiers;
 		public WAngle Facing;
@@ -36,18 +52,23 @@ namespace OpenRA.GameRules
 
 	public class WarheadArgs
 	{
+		public IProjectileObserver Observer;
 		public WeaponInfo Weapon;
 		public int[] DamageModifiers = [];
+		public int DamageBonus;
 		public WPos? Source;
 		public WRot ImpactOrientation;
 		public WPos ImpactPosition;
 		public Actor SourceActor;
 		public Target WeaponTarget;
+		public Action<Actor, long> DamageResolved;
 
 		public WarheadArgs(ProjectileArgs args)
 		{
+			Observer = args.Observer;
 			Weapon = args.Weapon;
 			DamageModifiers = args.DamageModifiers;
+			DamageBonus = args.DamageBonus;
 			ImpactPosition = args.PassiveTarget;
 			Source = args.Source;
 			SourceActor = args.SourceActor;
@@ -57,11 +78,16 @@ namespace OpenRA.GameRules
 		// For places that only want to update some of the fields (usually DamageModifiers)
 		public WarheadArgs(WarheadArgs args)
 		{
+			Observer = args.Observer;
 			Weapon = args.Weapon;
 			DamageModifiers = args.DamageModifiers;
+			DamageBonus = args.DamageBonus;
 			Source = args.Source;
 			SourceActor = args.SourceActor;
 			WeaponTarget = args.WeaponTarget;
+			ImpactPosition = args.ImpactPosition;
+			ImpactOrientation = args.ImpactOrientation;
+			DamageResolved = args.DamageResolved;
 		}
 
 		// Default empty constructor for callers that want to initialize fields themselves
@@ -73,6 +99,9 @@ namespace OpenRA.GameRules
 
 	public sealed class WeaponInfo
 	{
+		[Desc("Optional proper name of a weapon, shared by every armament that uses it.")]
+		public readonly string DisplayName = null;
+
 		[Desc("The maximum range the weapon can fire.")]
 		public readonly WDist Range = WDist.Zero;
 
@@ -246,6 +275,8 @@ namespace OpenRA.GameRules
 				else
 					warhead.DoImpact(target, args);
 			}
+
+			args.Observer?.Impact(target, args);
 		}
 
 		/// <summary>Applies all the weapon's warheads to the target. Only use for projectile-less, special-case impacts.</summary>
@@ -256,7 +287,8 @@ namespace OpenRA.GameRules
 			{
 				Weapon = this,
 				SourceActor = firedBy,
-				WeaponTarget = target
+				WeaponTarget = target,
+				ImpactPosition = target.Type == TargetType.Invalid ? WPos.Zero : target.CenterPosition
 			};
 
 			if (firedBy.OccupiesSpace != null)

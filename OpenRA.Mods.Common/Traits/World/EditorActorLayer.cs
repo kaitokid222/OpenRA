@@ -145,10 +145,11 @@ namespace OpenRA.Mods.Common.Traits
 		{
 			// If an actor's doesn't have a valid owner transfer ownership to neutral
 			var ownerInit = reference.Get<OwnerInit>();
-			if (!Players.Players.TryGetValue(ownerInit.InternalName, out var owner))
+			var owner = Players.Players.GetValueOrDefault(ownerInit.InternalName) ?? worldOwner;
+			owner = PlacementOwner(worldRenderer.World.Map.Rules.Actors[reference.Type], owner);
+			if (owner.Name != ownerInit.InternalName)
 			{
-				owner = worldOwner;
-				reference.Replace(new OwnerInit(worldOwner.Name));
+				reference.Replace(new OwnerInit(owner.Name));
 			}
 
 			return owner;
@@ -160,6 +161,13 @@ namespace OpenRA.Mods.Common.Traits
 			var preview = new EditorActorPreview(worldRenderer, NextActorName(), reference, owner);
 			Add(preview);
 			return preview;
+		}
+
+		public PlayerReference PlacementOwner(ActorInfo actor, PlayerReference requested)
+		{
+			var allowed = actor.TraitInfoOrDefault<RequiresSpecificOwnersInfo>()?.ValidOwnerNames;
+			return allowed == null || allowed.Contains(requested.Name) ? requested :
+				Players.Players.Values.FirstOrDefault(p => allowed.Contains(p.Name)) ?? requested;
 		}
 
 		public void AddRange(ReadOnlySpan<ActorReference> references, ReadOnlySpan<string> names)

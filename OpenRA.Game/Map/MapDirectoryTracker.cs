@@ -103,7 +103,7 @@ namespace OpenRA
 					}
 					else
 					{
-						if (mapAction.Value != MapAction.Delete)
+						if (mapAction.Value != MapAction.Delete && (File.Exists(mapAction.Key) || Directory.Exists(mapAction.Key)))
 						{
 							Console.WriteLine(mapAction.Key + " was added");
 							mapcache.LoadMap(mapAction.Key.Replace(package?.Name + Path.DirectorySeparatorChar, ""), package, classification, null);

@@ -33,6 +33,20 @@ namespace OpenRA.Mods.Common.Traits
 			"Excess orders remain queued for subsequent ticks.")]
 		public readonly int MinOrderQuotientPerTick = 5;
 
+		public readonly string[] Factions = [];
+		public readonly string Difficulty = "Normal";
+		public readonly int DecisionInterval = 150;
+		public readonly int RegroupAfterLosses = 0;
+		public readonly int RegroupSize = 0;
+		public readonly int Order = 0;
+		public readonly bool Default = false;
+
+		string[] IBotInfo.Factions => Factions;
+		string IBotInfo.Difficulty => Difficulty;
+		int IBotInfo.DecisionInterval => DecisionInterval;
+		int IBotInfo.Order => Order;
+		bool IBotInfo.Default => Default;
+
 		string IBotInfo.Type => Type;
 
 		string IBotInfo.Name => Name;
@@ -80,11 +94,34 @@ namespace OpenRA.Mods.Common.Traits
 
 		void IBot.QueueOrder(Order order)
 		{
-			orders.Enqueue(order);
+			if (IsEnabled)
+				orders.Enqueue(order);
 		}
 
 		void ITick.Tick(Actor self)
 		{
+			if (world.HasRecovery && self.Owner.IsBot && self.Owner.BotType == info.Type)
+			{
+				if (!world.LocallyControlled(self.Owner))
+				{
+					if (IsEnabled)
+					{
+						IsEnabled = false;
+						orders.Clear();
+					}
+
+					return;
+				}
+
+				if (!IsEnabled)
+				{
+					if (player == null)
+						Activate(self.Owner);
+					else
+						IsEnabled = true;
+				}
+			}
+
 			if (!IsEnabled || self.World.IsLoadingGameSave)
 				return;
 
@@ -105,7 +142,7 @@ namespace OpenRA.Mods.Common.Traits
 
 		void INotifyDamage.Damaged(Actor self, AttackInfo e)
 		{
-			if (!IsEnabled || self.World.IsLoadingGameSave)
+			if (!IsEnabled || self.World.IsLoadingGameSave || (world.HasRecovery && !world.LocallyControlled(player)))
 				return;
 
 			using (new PerfSample("bot_attack_response"))

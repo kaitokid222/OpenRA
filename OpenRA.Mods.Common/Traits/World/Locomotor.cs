@@ -31,6 +31,7 @@ namespace OpenRA.Mods.Common.Traits
 		HasCrushableActor = 8,
 		HasTemporaryBlocker = 16,
 		HasTransitOnlyActor = 32,
+		NeedsRefresh = 64,
 	}
 
 	public static class LocomoterExts
@@ -62,6 +63,10 @@ namespace OpenRA.Mods.Common.Traits
 	{
 		[Desc("Locomotor ID.")]
 		public readonly string Name = "default";
+
+		[Desc("A* heuristic weight (percent) on journeys of at least 96 cells.",
+			"Increase when the fastest terrain is rare and long searches visit too many cells.")]
+		public readonly int LongPathHeuristicWeightPercentage = 0;
 
 		public readonly int WaitAverage = 40;
 
@@ -141,7 +146,6 @@ namespace OpenRA.Mods.Common.Traits
 
 		readonly LocomotorInfo.TerrainInfo[] terrainInfos;
 		readonly World world;
-		readonly HashSet<CPos> dirtyCells = [];
 		readonly bool sharesCell;
 
 		CellLayer<short>[] cellsCost;
@@ -421,17 +425,22 @@ namespace OpenRA.Mods.Common.Traits
 
 		CellCache GetCache(CPos cell)
 		{
-			if (dirtyCells.Remove(cell))
-				UpdateCellBlocking(cell);
-
 			var cache = blockingCache[cell.Layer];
+			var entry = cache[cell];
+			if (entry.CellFlag != CellFlag.NeedsRefresh)
+				return entry;
 
+			UpdateCellBlocking(cell);
 			return cache[cell];
 		}
 
 		void CellUpdated(CPos cell)
 		{
-			dirtyCells.Add(cell);
+			// Pathfinding already reads this cache for each neighbour. Keep the
+			// invalidation here too, avoiding a hash lookup for every clear cell.
+			var cache = blockingCache[cell.Layer];
+			if (cache.Contains(cell))
+				cache[cell] = new CellCache(default, CellFlag.NeedsRefresh, default);
 		}
 
 		void UpdateCellCost(CPos cell)

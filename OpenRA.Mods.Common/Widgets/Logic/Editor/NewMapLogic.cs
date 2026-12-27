@@ -23,7 +23,8 @@ namespace OpenRA.Mods.Common.Widgets.Logic
 		readonly Widget panel;
 
 		[ObjectCreator.UseCtor]
-		public NewMapLogic(Action onExit, Action<string> onSelect, Widget widget, World world, ModData modData)
+		public NewMapLogic(Action onExit, Action<string> onSelect, Widget widget, World world, ModData modData,
+			System.Collections.Generic.Dictionary<string, MiniYaml> logicArgs)
 		{
 			panel = widget;
 
@@ -49,19 +50,33 @@ namespace OpenRA.Mods.Common.Widgets.Logic
 
 			var widthTextField = panel.Get<TextFieldWidget>("WIDTH");
 			var heightTextField = panel.Get<TextFieldWidget>("HEIGHT");
-
-			panel.Get<ButtonWidget>("CREATE_BUTTON").OnClick = () =>
+			var rowsPerUnit = logicArgs.TryGetValue("RowsPerHeightUnit", out var scale) ? FieldLoader.GetValue<int>("RowsPerHeightUnit", scale.Value) : 1;
+			var create = panel.Get<ButtonWidget>("CREATE_BUTTON");
+			if (logicArgs.TryGetValue("MaximumSide", out var limit))
 			{
+				var maxSize = FieldLoader.GetValue<int>("MaximumSide", limit.Value);
+				create.IsDisabled = () => !int.TryParse(widthTextField.Text, out var w) || !int.TryParse(heightTextField.Text, out var h)
+					|| w < 2 || h < 2 || w > maxSize || h > maxSize;
+			}
+
+			create.OnClick = () =>
+			{
+				if (create.IsDisabled())
+					return;
 				int.TryParse(widthTextField.Text, out var width);
 				int.TryParse(heightTextField.Text, out var height);
 
 				// Require at least a 2x2 playable area so that the
 				// ground is visible through the edge shroud
 				width = Math.Max(2, width);
-				height = Math.Max(2, height);
+				height = checked(Math.Max(2, height) * rowsPerUnit);
 
 				var maxTerrainHeight = world.Map.Grid.MaximumTerrainHeight;
 				var map = new Map(Game.ModData, selectedTerrain, new Size(width + 2, height + maxTerrainHeight + 2));
+				if (logicArgs.TryGetValue("MapRules", out var rules))
+					map.RuleDefinitions = new MiniYaml(rules.Value);
+				if (logicArgs.TryGetValue("MapCategory", out var category))
+					map.Categories = [category.Value];
 
 				var tl = new PPos(1, 1 + maxTerrainHeight);
 				var br = new PPos(width, height + maxTerrainHeight);

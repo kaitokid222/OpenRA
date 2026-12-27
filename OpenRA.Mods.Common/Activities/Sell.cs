@@ -34,13 +34,7 @@ namespace OpenRA.Mods.Common.Activities
 
 		public override bool Tick(Actor self)
 		{
-			var sellValue = self.GetSellValue();
-
-			// Cast to long to avoid overflow when multiplying by the health
-			var hp = health != null ? health.HP : 1L;
-			var maxHP = health != null ? health.MaxHP : 1L;
-			var refund = (int)(sellValue * sellableInfo.RefundPercent * hp / (100 * maxHP));
-			refund = playerResources.ChangeCash(refund);
+			var refund = playerResources.ChangeCash(sellableInfo.Refund(self, health));
 
 			foreach (var ns in self.TraitsImplementing<INotifySold>())
 				ns.Sold(self);

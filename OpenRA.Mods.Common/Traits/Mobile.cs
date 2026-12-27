@@ -175,6 +175,7 @@ namespace OpenRA.Mods.Common.Traits
 	{
 		readonly Actor self;
 		readonly Lazy<IEnumerable<int>> speedModifiers;
+		ILiveModifiers liveModifiers;
 
 		readonly bool returnToCellOnCreation;
 		readonly bool returnToCellOnCreationRecalculateSubCell = true;
@@ -307,6 +308,7 @@ namespace OpenRA.Mods.Common.Traits
 
 		protected override void Created(Actor self)
 		{
+			liveModifiers = self.TraitOrDefault<ILiveModifiers>();
 			notifyCustomLayerChanged = self.TraitsImplementing<INotifyCustomLayerChanged>().ToArray();
 			notifyCenterPositionChanged = self.TraitsImplementing<INotifyCenterPositionChanged>().ToArray();
 			notifyMoving = self.TraitsImplementing<INotifyMoving>().ToArray();
@@ -760,9 +762,8 @@ namespace OpenRA.Mods.Common.Traits
 		public int MovementSpeedForCell(CPos cell)
 		{
 			var terrainSpeed = Locomotor.MovementSpeedForCell(cell);
-			var modifiers = speedModifiers.Value.Append(terrainSpeed);
-
-			return Util.ApplyPercentageModifiers(Info.Speed, modifiers);
+			return Util.ApplyPercentageModifiers(Info.Speed, speedModifiers.Value,
+				liveModifiers?.Percentages(ModifierChannel.Speed), terrainSpeed);
 		}
 
 		public CPos NearestMoveableCell(CPos target, int minRange, int maxRange)

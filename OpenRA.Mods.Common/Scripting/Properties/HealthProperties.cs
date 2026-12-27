@@ -30,7 +30,7 @@ namespace OpenRA.Mods.Common.Scripting
 		public int Health
 		{
 			get => health.HP;
-			set => health.InflictDamage(Self, Self, new Damage(health.HP - value), true);
+			set => health.InflictDamage(Self, Self, Damage.FromMilli(health.MilliHP - (long)value * Damage.Scale), true);
 		}
 
 		[Desc("Maximum health of the actor.")]

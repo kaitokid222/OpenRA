@@ -110,12 +110,17 @@ namespace OpenRA
 	public class MapGrid : IGlobalModData
 	{
 		public readonly MapGridType Type = MapGridType.Rectangular;
+		public readonly float MinimapVerticalScale = 1f;
 		public readonly byte MaximumTerrainHeight = 0;
 		public readonly SubCell DefaultSubCell = (SubCell)byte.MaxValue;
 
 		public readonly int MaximumTileSearchRange = 50;
 
 		public readonly bool EnableDepthBuffer = false;
+		public readonly bool ActorOcclusion = false;
+
+		[Desc("Render zoomed views at up to two samples per world pixel on each axis.")]
+		public readonly bool HighResolutionWorld = false;
 
 		public readonly ImmutableArray<WVec> SubCellOffsets =
 		[
@@ -136,6 +141,8 @@ namespace OpenRA
 		public MapGrid(MiniYaml yaml)
 		{
 			FieldLoader.Load(this, yaml);
+			if (!float.IsFinite(MinimapVerticalScale) || MinimapVerticalScale <= 0)
+				throw new YamlException("MinimapVerticalScale must be finite and positive.");
 
 			TileScale = Type == MapGridType.RectangularIsometric ? 1448 : 1024;
 

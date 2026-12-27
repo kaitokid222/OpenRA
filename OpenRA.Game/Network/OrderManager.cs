@@ -19,7 +19,7 @@ using OpenRA.Widgets;
 
 namespace OpenRA.Network
 {
-	public sealed class OrderManager : IDisposable
+	public sealed partial class OrderManager : IDisposable
 	{
 		const OrderPacket ClientDisconnected = null;
 
@@ -50,6 +50,9 @@ namespace OpenRA.Network
 
 		public bool GameStarted => NetFrameNumber != 0;
 		public IConnection Connection { get; }
+#if IRONPOINTX
+		public MapTransfer Packages { get; }
+#endif
 
 		internal int GameSaveLastFrame = -1;
 		internal int GameSaveLastSyncFrame = -1;
@@ -104,6 +107,8 @@ namespace OpenRA.Network
 				if (!client.IsBot)
 					pendingOrders.Add(client.Index, new Queue<(int, OrderPacket)>());
 
+			RecoverySlots = pendingOrders.Keys.ToArray();
+
 			// Generating sync reports is expensive, so only do it if we have
 			// other players to compare against if a desync did occur
 			generateSyncReport = Connection is not ReplayConnection && LobbyInfo.GlobalSettings.EnableSyncReports;
@@ -112,12 +117,22 @@ namespace OpenRA.Network
 			LocalFrameNumber = 0;
 			LastTickTime.Value = Game.RunTime;
 
+			if (LobbyInfo.GlobalSettings.RecoveryInterval > 0 && Connection is NetworkConnection network)
+			{
+				RecoveryStats = new RecoveryMetrics(network);
+				BackgroundSeals = true;
+				network.StartRecovery(this);
+			}
+
 			Connection.StartGame();
 		}
 
 		public OrderManager(IConnection conn)
 		{
 			Connection = conn;
+#if IRONPOINTX
+			Packages = new MapTransfer(this);
+#endif
 			syncReport = new SyncReport(this);
 
 			LastTickTime = new TickTime(() => SuggestedTimestep, Game.RunTime);
@@ -131,6 +146,9 @@ namespace OpenRA.Network
 
 		public void IssueOrder(Order order)
 		{
+			if (Rebuilding)
+				return;
+
 			if (order.IsImmediate)
 				localImmediateOrders.Add(order);
 			else
@@ -208,22 +226,23 @@ namespace OpenRA.Network
 				if (World == null)
 					return Ui.Timestep;
 
-				if (World.IsLoadingGameSave)
+				if (Rebuilding || World.IsLoadingGameSave)
 					return 1;
 
 				if (World.IsReplay && !IsOutOfSync && NetFrameNumber < ((ReplayConnection)Connection).TickCount)
-					return World.ReplayTimestep;
+					return World.GameSpeed.FrameInterval(LocalFrameNumber, World.ReplayTimestep);
 
+				var step = World.GameSpeed.FrameInterval(LocalFrameNumber, World.Timestep);
 				if (tickScale != 1f)
-					return Math.Max((int)(tickScale * World.Timestep), 1);
+					return Math.Max((int)(tickScale * step), 1);
 
-				return World.Timestep;
+				return step;
 			}
 		}
 
 		void SendOrders()
 		{
-			if (GameStarted && GameSaveLastFrame < NetFrameNumber && sentOrdersFrame < NetFrameNumber)
+			if (!Rebuilding && GameStarted && GameSaveLastFrame <= NetFrameNumber && sentOrdersFrame < NetFrameNumber)
 			{
 				Connection.Send(NetFrameNumber, localOrders);
 				localOrders.Clear();
@@ -233,6 +252,9 @@ namespace OpenRA.Network
 
 		void ProcessOrders()
 		{
+			if (recoveryControllers.TryDequeue(out var controllers))
+				World.SetControllers(RecoverySlots, controllers);
+
 			foreach (var (clientId, frameOrders) in pendingOrders)
 			{
 				// The IsReadyForNextFrame check above guarantees that all clients have sent a packet
@@ -254,7 +276,11 @@ namespace OpenRA.Network
 
 				foreach (var order in orders.GetOrders(World))
 				{
-					UnitOrders.ProcessOrder(this, World, clientId, order);
+					if (World.HasRecovery)
+						UnitOrders.ProcessWorldOrder(this, World, clientId, order);
+					else
+						UnitOrders.ProcessOrder(this, World, clientId, order);
+
 					processClientOrders.Add(new ClientOrder { Client = clientId, Order = order });
 				}
 			}
@@ -269,12 +295,34 @@ namespace OpenRA.Network
 					if (World.Players[i].WinState == WinState.Lost)
 						defeatState |= 1UL << i;
 
-				Connection.SendSync(NetFrameNumber, World.SyncHash(), defeatState);
+				var hash = World.SyncHash();
+				if (World.HasRecovery || Rebuilding)
+				{
+					var interval = LobbyInfo.GlobalSettings.RecoveryInterval;
+					byte[] seal = null;
+					PendingSeal = null;
+					if (interval > 0 && NetFrameNumber % interval == 0)
+					{
+						var start = System.Diagnostics.Stopwatch.GetTimestamp();
+						var captured = World.CaptureRecoveryImage(NetFrameNumber);
+						if (BackgroundSeals && !Rebuilding)
+							PendingSeal = captured.SealInBackground();
+						else
+							seal = captured.Seal();
+						LastSealMilliseconds = (System.Diagnostics.Stopwatch.GetTimestamp() - start) * 1000d / System.Diagnostics.Stopwatch.Frequency;
+						RecoveryStats?.Sealed(start);
+					}
+
+					LastRecoverySync = new RecoverySync(hash, defeatState, World.IsGameOver, World.WorldTick, seal);
+				}
+
+				if (!Rebuilding)
+					Connection.SendSync(NetFrameNumber, hash, defeatState);
 			}
 			else
 				Connection.SendSync(NetFrameNumber, 0, 0);
 
-			if (generateSyncReport)
+			if (generateSyncReport && !Rebuilding)
 				using (new PerfSample("sync_report"))
 					syncReport.UpdateSyncReport(processClientOrders);
 
@@ -287,11 +335,17 @@ namespace OpenRA.Network
 		public void Dispose()
 		{
 			disposed = true;
+#if IRONPOINTX
+			Packages.Dispose();
+#endif
 			Connection?.Dispose();
 		}
 
 		public void TickImmediate()
 		{
+#if IRONPOINTX
+			Packages.Pump();
+#endif
 			SendImmediateOrders();
 
 			ReceiveAllOrdersAndCheckSync();
@@ -305,7 +359,7 @@ namespace OpenRA.Network
 			{
 				// Check whether or not we will be ready for a tick next frame
 				// We don't need to include ourselves in the equation because we can always generate orders this frame
-				shouldTick = pendingOrders.All(p => p.Key == Connection.LocalClientId || p.Value.Count > 0);
+				shouldTick = (World.HasRecovery && !World.IsReplay) || pendingOrders.All(p => p.Key == Connection.LocalClientId || p.Value.Count > 0);
 
 				// Send orders only if we are currently ready, this prevents us sending orders too soon if we are
 				// stalling

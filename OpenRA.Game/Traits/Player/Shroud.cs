@@ -123,6 +123,14 @@ namespace OpenRA.Traits
 
 		public int Hash { get; private set; }
 
+		internal void WriteRecoveryState(System.IO.BinaryWriter writer)
+		{
+			writer.Write(System.Runtime.InteropServices.MemoryMarshal.AsBytes(explored.RecoveryValues));
+			writer.Write(System.Runtime.InteropServices.MemoryMarshal.AsBytes(visibleCount.RecoveryValues));
+			writer.Write(System.Runtime.InteropServices.MemoryMarshal.AsBytes(passiveVisibleCount.RecoveryValues));
+			writer.Write(System.Runtime.InteropServices.MemoryMarshal.AsBytes(generatedShroudCount.RecoveryValues));
+		}
+
 		// Enabled at runtime on first use
 		bool shroudGenerationEnabled;
 		bool passiveVisibilityEnabled;

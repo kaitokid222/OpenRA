@@ -23,7 +23,7 @@ namespace OpenRA.Mods.Common.Traits
 		public override object Create(ActorInitializer init) { return new TemporaryOwnerManager(init.Self, this); }
 	}
 
-	public class TemporaryOwnerManager : ISelectionBar, ITick, ISync, INotifyOwnerChanged
+	public class TemporaryOwnerManager : ISelectionBar, ITick, ISync, INotifyOwnerChanged, IRecoveryState
 	{
 		readonly TemporaryOwnerManagerInfo info;
 
@@ -33,6 +33,17 @@ namespace OpenRA.Mods.Common.Traits
 		[VerifySync]
 		int remaining = -1;
 		int duration;
+
+		[VerifySync]
+		public int ReturnOwner => (int)(originalOwner?.PlayerActor?.ActorID ?? uint.MaxValue);
+
+		void IRecoveryState.WriteRecoveryState(System.IO.BinaryWriter writer)
+		{
+			writer.Write(ReturnOwner);
+			writer.Write(changingOwner?.PlayerActor?.ActorID ?? uint.MaxValue);
+			writer.Write(remaining);
+			writer.Write(duration);
+		}
 
 		public TemporaryOwnerManager(Actor self, TemporaryOwnerManagerInfo info)
 		{
@@ -47,12 +58,20 @@ namespace OpenRA.Mods.Common.Traits
 			self.ChangeOwner(newOwner);
 		}
 
+		// Only call inside an existing frame-end task after revalidating the target.
+		public void ChangeOwnerSync(Actor self, Player newOwner, int duration)
+		{
+			remaining = this.duration = duration;
+			changingOwner = newOwner;
+			self.ChangeOwnerSync(newOwner);
+		}
+
 		void ITick.Tick(Actor self)
 		{
 			if (!self.IsInWorld)
 				return;
 
-			if (--remaining == 0)
+			if (remaining > 0 && --remaining == 0)
 			{
 				changingOwner = originalOwner;
 				self.ChangeOwner(originalOwner);
@@ -62,10 +81,14 @@ namespace OpenRA.Mods.Common.Traits
 
 		void INotifyOwnerChanged.OnOwnerChanged(Actor self, Player oldOwner, Player newOwner)
 		{
-			if (changingOwner == null || changingOwner != newOwner)
-				originalOwner = newOwner; // It wasn't a temporary change, so we need to update here
-			else
-				changingOwner = null; // It was triggered by this trait: reset
+			if (changingOwner != newOwner)
+			{
+				// Permanent capture supersedes a scheduled return.
+				originalOwner = newOwner;
+				remaining = -1;
+			}
+
+			changingOwner = null;
 		}
 
 		float ISelectionBar.GetValue()

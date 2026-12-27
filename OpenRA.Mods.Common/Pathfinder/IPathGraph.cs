@@ -26,7 +26,7 @@ namespace OpenRA.Mods.Common.Pathfinder
 		/// </summary>
 		/// <remarks>PERF: Returns a <see cref="List{T}"/> rather than an <see cref="IEnumerable{T}"/> as enumerating
 		/// this efficiently is important for pathfinding performance. Callers should interact with this as an
-		/// <see cref="IEnumerable{T}"/> and not mutate the result.</remarks>
+		/// <see cref="IEnumerable{T}"/> and not mutate or retain the result past the next call.</remarks>
 		List<GraphConnection> GetConnections(CPos source, Func<CPos, bool> targetPredicate);
 
 		/// <summary>

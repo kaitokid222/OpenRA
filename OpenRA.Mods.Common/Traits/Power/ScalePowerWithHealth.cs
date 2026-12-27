@@ -32,8 +32,7 @@ namespace OpenRA.Mods.Common.Traits
 
 		int IPowerModifier.GetPowerModifier()
 		{
-			// Cast to long to avoid overflow when multiplying by the health
-			return (int)(100L * health.HP / health.MaxHP);
+			return (int)(100L * health.MilliHP / health.MaxMilliHP);
 		}
 
 		void INotifyDamage.Damaged(Actor self, AttackInfo e) { power.UpdateActor(self); }

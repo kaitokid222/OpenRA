@@ -102,7 +102,9 @@ namespace OpenRA.Mods.Common.Widgets.Logic
 				if (player.HasObjectives)
 				{
 					var mo = player.PlayerActor.Trait<MissionObjectives>();
-					checkbox.GetText = () => mo.Objectives[0].Description;
+					var description = mo.Objectives[0].Description;
+					var objective = FluentProvider.TryGetMessage(description, out var text) ? text : description;
+					checkbox.GetText = () => objective;
 				}
 
 				var failed = FluentProvider.GetMessage(Failed);

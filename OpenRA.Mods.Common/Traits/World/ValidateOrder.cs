@@ -36,6 +36,19 @@ namespace OpenRA.Mods.Common.Traits
 				return false;
 			}
 
+			if (world.HasRecovery)
+			{
+				if (clientId != world.ControllerFor(subjectClient))
+					return false;
+
+				var owner = order.Subject.Owner;
+				if (world.UnderSubstituteControl(owner) &&
+					owner.PlayerActor.TraitOrDefault<ISubstituteOrders>()?.Allows(owner, order) != true)
+					return false;
+
+				return order.Subject.AcceptsOrder(order.OrderString);
+			}
+
 			var isBotOrder = subjectClient.Bot != null && clientId == subjectClient.BotControllerClientIndex;
 
 			// Drop orders from players who shouldn't be able to control this actor

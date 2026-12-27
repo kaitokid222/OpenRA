@@ -96,7 +96,7 @@ namespace OpenRA.Network
 		}
 	}
 
-	public sealed class NetworkConnection : IConnection
+	public sealed partial class NetworkConnection : IConnection
 	{
 		public readonly ConnectionTarget Target;
 		internal ReplayRecorder Recorder { get; private set; }
@@ -106,9 +106,31 @@ namespace OpenRA.Network
 		readonly Queue<(int Frame, OrderPacket Orders)> sentOrders = [];
 		readonly Queue<OrderPacket> sentImmediateOrders = [];
 		readonly ConcurrentQueue<(int FromClient, byte[] Data)> receivedPackets = [];
+		internal const uint LoadProgressSupported = 1;
+		internal bool CanReportLoad;
+		readonly ConcurrentDictionary<int, byte> loadProgress = new();
+		int reported;
+
+		public int LoadPercent(int client) => loadProgress.TryGetValue(client, out var value) ? value : 0;
+
+		public void ReportLoad(int percent)
+		{
+			if (!CanReportLoad || percent <= reported || percent > 100 || connectionState != ConnectionState.Connected)
+				return;
+
+			reported = percent;
+			Send([0, 0, 0, 0, (byte)OrderType.LoadProgress, (byte)percent]);
+		}
+
 		TcpClient tcp;
 		volatile ConnectionState connectionState = ConnectionState.Connecting;
 		volatile int clientId;
+		long receivedAt;
+		long pongAt;
+		internal long ReceivedAt => Interlocked.Read(ref receivedAt);
+		internal long PongAt => Interlocked.Read(ref pongAt);
+		internal int BufferedSendBytes => sender?.Buffered ?? 0;
+		RecoverySender sender;
 		bool disposed;
 
 		public NetworkConnection(ConnectionTarget target)
@@ -139,7 +161,7 @@ namespace OpenRA.Network
 				{
 					try
 					{
-						var client = new TcpClient(endpoint.AddressFamily) { NoDelay = true };
+						var client = new TcpClient(endpoint.AddressFamily) { NoDelay = true, SendTimeout = 10000 };
 						client.Connect(endpoint.Address, endpoint.Port);
 
 						try
@@ -198,6 +220,10 @@ namespace OpenRA.Network
 			try
 			{
 				var stream = tcp.GetStream();
+
+				// Dedicated and LAN servers send heartbeats even if simulation
+				// is paused. Surface a half-open connection to the retry UI.
+				stream.ReadTimeout = 60000;
 				var handshakeProtocol = stream.ReadInt32();
 
 				if (handshakeProtocol != ProtocolVersion.Handshake)
@@ -210,9 +236,23 @@ namespace OpenRA.Network
 				{
 					var len = stream.ReadInt32();
 					var client = stream.ReadInt32();
+					if (len < 4 || len > 8 * 1024 * 1024)
+						throw new InvalidDataException("Invalid server packet length.");
+
 					var buf = stream.ReadBytes(len);
-					if (len == 0)
-						throw new NotImplementedException();
+					var now = Game.RunTime;
+					Interlocked.Exchange(ref receivedAt, now);
+					ReportGameThreadGap(now);
+
+					// The game thread is building the world. Read only this fixed-size
+					// status here, leaving the ordered game packet queue untouched.
+					if (len == 6 && buf[4] == (byte)OrderType.LoadProgress && BitConverter.ToInt32(buf) == 0)
+					{
+						if (buf[5] <= 100)
+							loadProgress[client] = buf[5];
+						continue;
+					}
+
 					receivedPackets.Enqueue((client, buf));
 				}
 			}
@@ -224,6 +264,8 @@ namespace OpenRA.Network
 			finally
 			{
 				connectionState = ConnectionState.NotConnected;
+				ReportGameThreadGap(Game.RunTime);
+				sender?.Dispose();
 			}
 		}
 
@@ -234,6 +276,12 @@ namespace OpenRA.Network
 		void IConnection.Send(int frame, IEnumerable<Order> orders)
 		{
 			var o = new OrderPacket(orders);
+			if (Recovery != null)
+			{
+				Recovery.SendInput(frame, o);
+				return;
+			}
+
 			sentOrders.Enqueue((frame, o));
 			Send(o.Serialize(frame));
 		}
@@ -247,6 +295,12 @@ namespace OpenRA.Network
 
 		void IConnection.SendSync(int frame, int syncHash, ulong defeatState)
 		{
+			if (Recovery != null)
+			{
+				Recovery.SendSync(frame);
+				return;
+			}
+
 			// Send sync packets together with the next set of orders.
 			// This was originally explained as reducing network bandwidth
 			// (TCP overhead?), but the original discussions have been lost to time.
@@ -255,8 +309,32 @@ namespace OpenRA.Network
 			queuedSyncPackets.Enqueue((frame, syncHash, defeatState));
 		}
 
-		void Send(byte[] packet)
+		void WritePacket(byte[] packet, bool pong)
 		{
+			tcp.GetStream().Write(packet, 0, packet.Length);
+			if (pong)
+				Interlocked.Exchange(ref pongAt, Game.RunTime);
+		}
+
+		void Send(byte[] packet, bool pong = false)
+		{
+			if (sender != null)
+			{
+				// Recovery mode sends explicit sync packets. It never uses the
+				// legacy echo queue or coalesces them into unrelated messages.
+				var data = new byte[packet.Length + 4];
+				BitConverter.TryWriteBytes(data, packet.Length);
+				packet.CopyTo(data, 4);
+				if (!sender.TryQueue(data, pong))
+				{
+					if (!disposed && connectionState == ConnectionState.Connected)
+						Log.Write("client", $"Multiplayer sender unavailable, buffered {sender.Buffered} bytes. Closing the transport.");
+					tcp.Close();
+				}
+
+				return;
+			}
+
 			try
 			{
 				var ms = new MemoryStream();
@@ -275,15 +353,20 @@ namespace OpenRA.Network
 
 				queuedSyncPackets.Clear();
 				ms.WriteTo(tcp.GetStream());
+				if (pong)
+					Interlocked.Exchange(ref pongAt, Game.RunTime);
 			}
 			catch (SocketException) { /* drop this on the floor; we'll pick up the disconnect from the reader thread */ }
 			catch (ObjectDisposedException) { /* ditto */ }
 			catch (InvalidOperationException) { /* ditto */ }
-			catch (IOException) { /* ditto */ }
+			catch (IOException) { tcp?.Close(); }
 		}
 
 		void IConnection.Receive(OrderManager orderManager)
 		{
+			if (Recovery != null)
+				RecordGamePoll(orderManager);
+
 			// Locally generated orders
 			while (sentImmediateOrders.TryDequeue(out var i))
 			{
@@ -305,7 +388,9 @@ namespace OpenRA.Network
 			// Orders from other players
 			while (receivedPackets.TryDequeue(out var p))
 			{
-				if (OrderIO.TryParseDisconnect(p, out var disconnect))
+				if (p.FromClient == 0 && p.Data.Length > 4 && p.Data[4] == (byte)OrderType.Recovery && BitConverter.ToInt32(p.Data) == 0)
+					ReceiveRecovery(orderManager, p.Data);
+				else if (OrderIO.TryParseDisconnect(p, out var disconnect))
 				{
 					orderManager.ReceiveDisconnect(disconnect.ClientId, disconnect.Frame);
 					Recorder?.Receive(p.FromClient, p.Data);
@@ -321,7 +406,7 @@ namespace OpenRA.Network
 				{
 					// Note that processing this here, rather than in NetworkConnectionReceive,
 					// so that poor world tick performance can be reflected in the latency measurement
-					Send(OrderIO.SerializePingResponse(timestamp, (byte)orderManager.OrderQueueLength));
+					Send(OrderIO.SerializePingResponse(timestamp, (byte)orderManager.OrderQueueLength), true);
 				}
 				else if (OrderIO.TryParseAck(p, out var ackFrame, out var ackCount))
 				{
@@ -361,6 +446,8 @@ namespace OpenRA.Network
 				if (disposed)
 					return;
 			}
+
+			Recovery?.PumpImage();
 		}
 
 		public void StartRecording(Func<string> chooseFilename)
@@ -376,6 +463,9 @@ namespace OpenRA.Network
 				return;
 
 			disposed = true;
+
+			Recovery?.Dispose();
+			sender?.Dispose();
 
 			// Closing the stream will cause any reads on the receiving thread to throw.
 			// This will mark the connection as no longer connected and the thread will terminate cleanly.

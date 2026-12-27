@@ -103,7 +103,35 @@ namespace OpenRA.Widgets
 			return Game.ModData.WidgetLoader.LoadWidget(args, parent, id);
 		}
 
-		public static void Tick() { Root.TickOuter(); }
+		static Size lastLayoutSize;
+		public static int WindowTopInset { get; private set; }
+		public static int UsableWindowHeight => Math.Max(0, Game.Renderer.Resolution.Height - WindowTopInset);
+		public static void SetWindowTopInset(int height)
+		{
+			if (WindowTopInset == height)
+				return;
+			WindowTopInset = Math.Max(0, height);
+			Relayout();
+		}
+
+		public static void Tick()
+		{
+			DisplaySettingsTransaction.Tick();
+			if (Game.Renderer != null && lastLayoutSize != Game.Renderer.Resolution)
+				Relayout();
+			Root.TickOuter();
+		}
+
+		public static void Relayout()
+		{
+			lastLayoutSize = Game.Renderer.Resolution;
+			Root.Bounds = new WidgetBounds(0, WindowTopInset, lastLayoutSize.Width, UsableWindowHeight);
+			Root.Relayout();
+			foreach (var window in WindowList)
+				if (!Root.Children.Contains(window))
+					window.Relayout();
+			ResetTooltips();
+		}
 
 		public static void PrepareRenderables() { Root.PrepareRenderablesOuter(); }
 
@@ -199,6 +227,7 @@ namespace OpenRA.Widgets
 		public virtual void Tick() { }
 		public virtual void BecameHidden() { }
 		public virtual void BecameVisible() { }
+		public virtual void LayoutChanged() { }
 		protected virtual void Dispose(bool disposing) { }
 	}
 
@@ -238,6 +267,8 @@ namespace OpenRA.Widgets
 		public WidgetBounds Bounds;
 		public Widget Parent = null;
 		public Func<bool> IsVisible;
+		WidgetBounds layoutBounds;
+		Dictionary<string, int> layoutSubstitutions;
 
 		protected Widget() { IsVisible = () => Visible; }
 
@@ -252,6 +283,8 @@ namespace OpenRA.Widgets
 			Visible = widget.Visible;
 
 			Bounds = widget.Bounds;
+			layoutBounds = widget.layoutBounds;
+			layoutSubstitutions = widget.layoutSubstitutions == null ? null : new Dictionary<string, int>(widget.layoutSubstitutions);
 			Parent = widget.Parent;
 
 			IsVisible = widget.IsVisible;
@@ -292,10 +325,12 @@ namespace OpenRA.Widgets
 		public virtual void Initialize(WidgetArgs args)
 		{
 			defaultCursor = ChromeMetrics.Get<string>("DefaultCursor");
+			layoutSubstitutions = args.TryGetValue("substitutions", out var initialSubs)
+				? new Dictionary<string, int>((Dictionary<string, int>)initialSubs) : [];
 
 			// Parse the YAML equations to find the widget bounds
 			var parentBounds = (Parent == null)
-				? new WidgetBounds(0, 0, Game.Renderer.Resolution.Width, Game.Renderer.Resolution.Height)
+				? new WidgetBounds(0, Ui.WindowTopInset, Game.Renderer.Resolution.Width, Ui.UsableWindowHeight)
 				: Parent.Bounds;
 
 			var substitutions = args.TryGetValue("substitutions", out var subs) ?
@@ -303,7 +338,8 @@ namespace OpenRA.Widgets
 				[];
 
 			substitutions.Add("WINDOW_WIDTH", Game.Renderer.Resolution.Width);
-			substitutions.Add("WINDOW_HEIGHT", Game.Renderer.Resolution.Height);
+			substitutions.Add("WINDOW_HEIGHT", Ui.UsableWindowHeight);
+			substitutions.Add("WINDOW_CHROME_HEIGHT", Ui.WindowTopInset);
 			substitutions.Add("PARENT_WIDTH", parentBounds.Width);
 			substitutions.Add("PARENT_HEIGHT", parentBounds.Height);
 
@@ -317,6 +353,42 @@ namespace OpenRA.Widgets
 			var x = X?.Evaluate(readOnlySubstitutions) ?? 0;
 			var y = Y?.Evaluate(readOnlySubstitutions) ?? 0;
 			Bounds = new WidgetBounds(x, y, width, height);
+			layoutBounds = Bounds;
+		}
+
+		// Apply only changes in the original layout expressions. Runtime offsets and sizes
+		// (cloned list rows, expanded dialogs, selections and scroll state) stay intact.
+		public virtual void Relayout()
+		{
+			if (layoutSubstitutions != null)
+			{
+				var parentBounds = Parent?.Bounds ?? Ui.Root.Bounds;
+				var variables = new Dictionary<string, int>(layoutSubstitutions)
+				{
+					["WINDOW_WIDTH"] = Game.Renderer.Resolution.Width,
+					["WINDOW_HEIGHT"] = Ui.UsableWindowHeight,
+					["WINDOW_CHROME_HEIGHT"] = Ui.WindowTopInset,
+					["PARENT_WIDTH"] = parentBounds.Width,
+					["PARENT_HEIGHT"] = parentBounds.Height
+				};
+				var values = new ReadOnlyDictionary<string, int>(variables);
+				var width = Width?.Evaluate(values) ?? 0;
+				var height = Height?.Evaluate(values) ?? 0;
+				variables["WIDTH"] = width;
+				variables["HEIGHT"] = height;
+				var next = new WidgetBounds(X?.Evaluate(values) ?? 0, Y?.Evaluate(values) ?? 0, width, height);
+				Bounds.X += next.X - layoutBounds.X;
+				Bounds.Y += next.Y - layoutBounds.Y;
+				Bounds.Width += next.Width - layoutBounds.Width;
+				Bounds.Height += next.Height - layoutBounds.Height;
+				layoutBounds = next;
+			}
+
+			foreach (var child in Children)
+				child.Relayout();
+			if (LogicObjects != null)
+				foreach (var logic in LogicObjects)
+					logic.LayoutChanged();
 		}
 
 		public void PostInit(WidgetArgs args)

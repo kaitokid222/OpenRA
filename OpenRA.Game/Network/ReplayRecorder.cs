@@ -10,6 +10,7 @@
 #endregion
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using OpenRA.FileFormats;
@@ -22,9 +23,47 @@ namespace OpenRA.Network
 		const int CreateReplayFileMaxRetryCount = 128;
 
 		public ReplayMetadata Metadata;
+		internal string FilePath { get; private set; }
 		BinaryWriter writer;
 		readonly Func<string> chooseFilename;
 		MemoryStream preStartBuffer = new();
+		long historyStart;
+
+		// Record build metadata only. Passwords, authentication challenges and
+		// seat proofs must never be recoverable from a recording.
+		static byte[] PublicHandshake(byte[] packet)
+		{
+			if (!OrderIO.TryParseOrderPacket(packet, out var orders))
+				return null;
+
+			var order = orders.Orders.GetOrders(null).FirstOrDefault();
+			if (order == null)
+				return null;
+
+			string data;
+			var mod = Game.ModData.Manifest;
+			if (order.OrderString == "HandshakeRequest")
+				data = new HandshakeRequest { Mod = mod.Id, Version = mod.Metadata.Version }.Serialize();
+			else if (order.OrderString == "HandshakeResponse")
+				data = new HandshakeResponse
+				{
+					Mod = mod.Id,
+					Version = mod.Metadata.Version,
+					OrdersProtocol = Server.ProtocolVersion.Orders,
+					Client = new Session.Client()
+				}.Serialize();
+			else
+				return null;
+
+			var sanitized = new Order(order.OrderString, null, false)
+			{
+				Type = OrderType.Handshake,
+				IsImmediate = true,
+				TargetString = data
+			};
+
+			return new OrderPacket([sanitized]).Serialize(0);
+		}
 
 		static bool IsGameStart(byte[] data)
 		{
@@ -58,7 +97,7 @@ namespace OpenRA.Network
 				id++;
 				try
 				{
-					file = File.Create(fullFilename);
+					file = new FileStream(fullFilename, FileMode.CreateNew, FileAccess.Write, FileShare.None);
 				}
 				catch (IOException ex)
 				{
@@ -67,6 +106,7 @@ namespace OpenRA.Network
 				}
 			}
 
+			FilePath = file.Name;
 			file.Write(initialContent);
 			writer = new BinaryWriter(file);
 		}
@@ -76,7 +116,15 @@ namespace OpenRA.Network
 			if (disposed) // TODO: This can be removed once NetworkConnection is fixed to dispose properly.
 				return;
 
-			if (preStartBuffer != null && IsGameStart(data))
+			if (data.Length > 4 && data[4] == (byte)OrderType.Handshake)
+			{
+				data = PublicHandshake(data);
+				if (data == null)
+					return;
+			}
+
+			var starting = preStartBuffer != null && IsGameStart(data);
+			if (starting)
 			{
 				writer.Flush();
 				var preStartData = preStartBuffer.ToArray();
@@ -87,6 +135,37 @@ namespace OpenRA.Network
 			writer.Write(clientID);
 			writer.Write(data.Length);
 			writer.Write(data);
+			if (starting)
+				historyStart = writer.BaseStream.Position;
+		}
+
+		internal void RecordFrame(RecoveryFrame frame)
+		{
+			Receive(0, RecoveryWire.ReplayData(frame));
+		}
+
+		// Rewind to just after the initial lobby and StartGame. A replay created
+		// on rejoin or after rollback contains exactly one continuous branch.
+		internal void ReplaceHistory(RecoveryTimeline history, IEnumerable<RecoveryFrame> suffix = null,
+			IReadOnlyList<(int Hash, ulong Defeats)> reports = null)
+		{
+			if (historyStart == 0 || disposed)
+				return;
+
+			writer.Flush();
+			writer.BaseStream.SetLength(historyStart);
+			writer.BaseStream.Position = historyStart;
+			foreach (var frame in history.Frames.Concat(suffix ?? []))
+			{
+				RecordFrame(frame);
+				if (reports != null && frame.Number <= reports.Count)
+				{
+					var (hash, defeats) = reports[frame.Number - 1];
+					Receive(0, OrderIO.SerializeSync((frame.Number, hash, defeats)));
+				}
+				else if (history.Checks.TryGetValue(frame.Number, out var sync))
+					Receive(0, OrderIO.SerializeSync((frame.Number, sync.Hash, sync.Defeats)));
+			}
 		}
 
 		public void ReceiveFrame(int clientID, int frame, byte[] data)

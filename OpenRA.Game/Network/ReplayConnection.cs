@@ -37,7 +37,8 @@ namespace OpenRA.Network
 		public ReplayConnection(string replayFilename)
 		{
 			Filename = replayFilename;
-			FinalGameTick = ReplayMetadata.Read(replayFilename).GameInfo.FinalGameTick;
+			var metadata = ReplayMetadata.Read(replayFilename) ?? throw new InvalidDataException("Invalid replay metadata.");
+			FinalGameTick = metadata.GameInfo.FinalGameTick;
 
 			// Parse replay data into a struct that can be fed to the game in chunks
 			// to avoid issues with all immediate orders being resolved on the first tick.
@@ -52,6 +53,9 @@ namespace OpenRA.Network
 						break;
 
 					var packetLen = rs.ReadInt32();
+					if (packetLen < 4 || packetLen > rs.Length - rs.Position)
+						throw new InvalidDataException("Invalid replay packet length.");
+
 					var packet = rs.ReadBytes(packetLen);
 					var frame = BitConverter.ToInt32(packet, 0);
 					packets.Add((client, packet));
@@ -87,6 +91,9 @@ namespace OpenRA.Network
 				}
 			}
 
+			if (LobbyInfo == null || !IsValid || chunks.Count == 0)
+				throw new InvalidDataException("Replay has no playable session.");
+
 			var gameSpeeds = Game.ModData.GetOrCreate<GameSpeeds>();
 			var gameSpeedName = LobbyInfo.GlobalSettings.OptionOrDefault("gamespeed", gameSpeeds.DefaultSpeed);
 			orderLatency = gameSpeeds.Speeds[gameSpeedName].OrderLatency;
@@ -116,6 +123,8 @@ namespace OpenRA.Network
 						orderManager.ReceiveDisconnect(disconnect.ClientId, disconnect.Frame);
 					else if (OrderIO.TryParseSync(o.Packet, out var sync))
 						orderManager.ReceiveSync(sync);
+					else if (o.ClientId == 0 && o.Packet.Length > 4 && o.Packet[4] == (byte)OrderType.RecoveryFrame)
+						orderManager.ReceiveRecoveryFrame(RecoveryWire.ReadReplay(o.Packet, orderManager));
 					else if (OrderIO.TryParseOrderPacket(o.Packet, out var orders))
 					{
 						if (orders.Frame == 0)

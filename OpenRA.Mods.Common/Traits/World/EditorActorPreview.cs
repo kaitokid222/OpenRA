@@ -25,7 +25,7 @@ namespace OpenRA.Mods.Common.Traits
 	public class EditorActorPreview : IEquatable<EditorActorPreview>
 	{
 		public readonly string DescriptiveName;
-		public readonly ActorInfo Info;
+		public ActorInfo Info { get; private set; }
 
 		public string Tooltip =>
 			(tooltip == null ? " < " + Info.Name + " >" : FluentProvider.GetMessage(tooltip.Name)) + "\n" + Owner.Name + " (" + Owner.Faction + ")"
@@ -65,9 +65,10 @@ namespace OpenRA.Mods.Common.Traits
 				reference.Add(new OwnerInit(owner.Name));
 
 			var world = worldRenderer.World;
-			if (!world.Map.Rules.Actors.TryGetValue(reference.Type.ToLowerInvariant(), out Info))
+			if (!world.Map.Rules.Actors.TryGetValue(reference.Type.ToLowerInvariant(), out var baseInfo))
 				throw new InvalidDataException($"Actor {id} of unknown type {reference.Type.ToLowerInvariant()}");
 
+			Info = reference.ResolveInfo(baseInfo);
 			GenerateFootprint();
 			UpdateFromCellChange();
 
@@ -172,6 +173,13 @@ namespace OpenRA.Mods.Common.Traits
 			CenterPosition = PreviewPosition(worldRenderer.World, reference);
 			GenerateFootprint();
 			GenerateBounds();
+		}
+
+		public void UpdateVariant()
+		{
+			Info = reference.ResolveInfo(worldRenderer.World.Map.Rules.Actors[reference.Type.ToLowerInvariant()]);
+			GenerateFootprint();
+			UpdateFromCellChange();
 		}
 
 		public void AddedToEditor()

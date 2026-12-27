@@ -141,3 +141,35 @@ Container@GAME_INFO_PANEL:
 			Y: 65
 			Width: PARENT_WIDTH
 			Height: PARENT_HEIGHT
+
+Container@MULTIPLAYER_PINGS:
+	X: 16
+	Width: PARENT_WIDTH - 32
+	Height: 25
+	Children:
+		Label@PLAYERS:
+			Width: 98
+			Height: PARENT_HEIGHT
+			Font: Bold
+			Text: label-stats-player
+		Label@AVERAGE:
+			X: 100
+			Width: PARENT_WIDTH - 100
+			Height: PARENT_HEIGHT
+			Font: Bold
+			Align: Right
+			Text: label-stats-average-ping
+		Container@PING_ROW:
+			Width: PARENT_WIDTH
+			Height: 21
+			Children:
+				LabelWithTooltip@PLAYER:
+					Width: 98
+					Height: PARENT_HEIGHT
+					TooltipContainer: TOOLTIP_CONTAINER
+					TooltipTemplate: SIMPLE_TOOLTIP
+				Label@PING:
+					X: 100
+					Width: PARENT_WIDTH - 100
+					Height: PARENT_HEIGHT
+					Align: Right

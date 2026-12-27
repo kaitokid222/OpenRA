@@ -23,6 +23,7 @@ namespace OpenRA.Graphics
 		public ISpriteSequence CurrentSequence { get; private set; }
 		public string Name { get; private set; }
 		public bool IsDecoration { get; set; }
+		public int ActorDepthLayer { get; set; }
 
 		readonly Map map;
 		readonly SequenceSet sequences;
@@ -64,7 +65,7 @@ namespace OpenRA.Graphics
 			var (image, rotation) = CurrentSequence.GetSpriteWithRotation(CurrentFrame, facingFunc());
 			var imageRenderable = new SpriteRenderable(
 				image, pos, offset, CurrentSequence.ZOffset + zOffset, palette,
-				CurrentSequence.Scale, alpha, Vector3.One, tintModifiers, IsDecoration, rotation);
+				CurrentSequence.Scale, alpha, Vector3.One, tintModifiers, IsDecoration, rotation, ActorDepthLayer);
 
 			var shadow = CurrentSequence.GetShadow(CurrentFrame, facingFunc());
 			if (shadow != null)

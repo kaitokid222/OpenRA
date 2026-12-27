@@ -47,7 +47,7 @@ namespace OpenRA.Graphics
 		readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, ISpriteSequence>> images;
 		public SpriteCache SpriteCache { get; }
 
-		public SequenceSet(IReadOnlyFileSystem fileSystem, ModData modData, string tileSet, MiniYaml additionalSequences)
+		public SequenceSet(IReadOnlyFileSystem fileSystem, ModData modData, string tileSet, MiniYaml additionalSequences, bool shellmap = false)
 		{
 			this.modData = modData;
 			TileSet = tileSet;
@@ -55,7 +55,7 @@ namespace OpenRA.Graphics
 			var rc = modData.Manifest.RendererConstants;
 			SpriteCache = new SpriteCache(fileSystem, modData.SpriteLoaders, rc.SequenceBgraSheetSize, rc.SequenceIndexedSheetSize);
 			using (new Support.PerfTimer("LoadSequences"))
-				images = Load(fileSystem, additionalSequences);
+				images = Load(fileSystem, additionalSequences, shellmap);
 		}
 
 		public ISpriteSequence GetSequence(string image, string sequence)
@@ -87,14 +87,18 @@ namespace OpenRA.Graphics
 			return sequences.Keys;
 		}
 
-		IReadOnlyDictionary<string, IReadOnlyDictionary<string, ISpriteSequence>> Load(IReadOnlyFileSystem fileSystem, MiniYaml additionalSequences)
+		IReadOnlyDictionary<string, IReadOnlyDictionary<string, ISpriteSequence>> Load(IReadOnlyFileSystem fileSystem, MiniYaml additionalSequences, bool shellmap)
 		{
-			var nodes = MiniYaml.Load(fileSystem, modData.Manifest.Sequences, additionalSequences);
+			var manifest = modData.Manifest;
+
+			// Merge first: the menu may inherit defaults from the full definitions.
+			var nodes = MiniYaml.Load(fileSystem, manifest.Sequences, additionalSequences);
+			var subset = shellmap && manifest.ShellmapImages.Length > 0 ? new HashSet<string>(manifest.ShellmapImages) : null;
 			var images = new Dictionary<string, IReadOnlyDictionary<string, ISpriteSequence>>();
 			foreach (var node in nodes)
 			{
 				// Nodes starting with ^ are inheritable but never loaded directly
-				if (node.Key.StartsWith(ActorInfo.AbstractActorPrefix))
+				if (node.Key.StartsWith(ActorInfo.AbstractActorPrefix) || (subset != null && !subset.Contains(node.Key)))
 					continue;
 
 				images[node.Key] = modData.SpriteSequenceLoader.ParseSequences(modData, TileSet, SpriteCache, node);

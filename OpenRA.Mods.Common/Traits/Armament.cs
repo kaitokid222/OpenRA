@@ -124,8 +124,10 @@ namespace OpenRA.Mods.Common.Traits
 		int conditionToken = Actor.InvalidConditionToken;
 
 		IEnumerable<int> rangeModifiers;
+		ILiveModifiers liveModifiers;
 		IEnumerable<int> reloadModifiers;
 		IEnumerable<int> damageModifiers;
+		IFirepowerBonus[] damageBonuses;
 		IEnumerable<int> inaccuracyModifiers;
 
 		int ticksSinceLastShot;
@@ -178,8 +180,10 @@ namespace OpenRA.Mods.Common.Traits
 			notifyAttacks = self.TraitsImplementing<INotifyAttack>().Select(a => (self, a)).ToList();
 
 			rangeModifiers = self.TraitsImplementing<IRangeModifier>().ToArray().Select(m => m.GetRangeModifier());
+			liveModifiers = self.TraitOrDefault<ILiveModifiers>();
 			reloadModifiers = self.TraitsImplementing<IReloadModifier>().ToArray().Select(m => m.GetReloadModifier());
 			damageModifiers = self.TraitsImplementing<IFirepowerModifier>().ToArray().Select(m => m.GetFirepowerModifier());
+			damageBonuses = self.TraitsImplementing<IFirepowerBonus>().ToArray();
 			inaccuracyModifiers = self.TraitsImplementing<IInaccuracyModifier>().ToArray().Select(m => m.GetInaccuracyModifier());
 
 			base.Created(self);
@@ -269,6 +273,16 @@ namespace OpenRA.Mods.Common.Traits
 
 		// Note: facing is only used by the legacy positioning code
 		// The world coordinate model uses Actor.Orientation
+		Func<ProjectileArgs, IProjectileObserver> observerFactory;
+
+		public bool CheckFire(Actor self, IFacing facing, in Target target, Func<ProjectileArgs, IProjectileObserver> observer)
+		{
+			var previous = observerFactory;
+			observerFactory = observer;
+			try { return CheckFire(self, facing, target); }
+			finally { observerFactory = previous; }
+		}
+
 		public virtual bool CheckFire(Actor self, IFacing facing, in Target target)
 		{
 			if (!CanFire(self, target))
@@ -325,7 +339,8 @@ namespace OpenRA.Mods.Common.Traits
 				Facing = MuzzleFacing(),
 				CurrentMuzzleFacing = MuzzleFacing,
 
-				DamageModifiers = damageModifiers.ToArray(),
+				DamageModifiers = damageModifiers.WithLiveModifiers(liveModifiers, ModifierChannel.Firepower).ToArray(),
+				DamageBonus = damageBonuses.Length == 0 ? 0 : damageBonuses.Sum(b => b.FirepowerBonus),
 
 				InaccuracyModifiers = inaccuracyModifiers.ToArray(),
 
@@ -338,6 +353,8 @@ namespace OpenRA.Mods.Common.Traits
 				GuidedTarget = target
 			};
 
+			args.Observer = observerFactory?.Invoke(args);
+
 			// Lambdas can't use 'in' variables, so capture a copy for later
 			var delayedTarget = target;
 			ScheduleDelayedAction(Info.FireDelay, Burst, (burst) =>
@@ -345,6 +362,7 @@ namespace OpenRA.Mods.Common.Traits
 				if (args.Weapon.Projectile != null)
 				{
 					var projectile = args.Weapon.Projectile.Create(args);
+					args.Observer?.Launched(projectile);
 					if (projectile != null)
 						self.World.Add(projectile);
 
@@ -373,8 +391,8 @@ namespace OpenRA.Mods.Common.Traits
 			}
 			else
 			{
-				var modifiers = reloadModifiers.ToArray();
-				FireDelay = Util.ApplyPercentageModifiers(Weapon.ReloadDelay, modifiers);
+				FireDelay = Util.ApplyPercentageModifiers(Weapon.ReloadDelay, reloadModifiers,
+					liveModifiers?.Percentages(ModifierChannel.Reload));
 				if (FireDelay <= 0)
 					FireDelay = 1;
 

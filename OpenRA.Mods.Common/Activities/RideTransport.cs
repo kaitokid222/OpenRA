@@ -20,6 +20,7 @@ namespace OpenRA.Mods.Common.Activities
 		readonly Passenger passenger;
 
 		Actor enterActor;
+		int enterGeneration;
 		Cargo enterCargo;
 		Aircraft enterAircraft;
 
@@ -32,6 +33,7 @@ namespace OpenRA.Mods.Common.Activities
 		protected override bool TryStartEnter(Actor self, Actor targetActor)
 		{
 			enterActor = targetActor;
+			enterGeneration = targetActor.Generation;
 			enterCargo = targetActor.TraitOrDefault<Cargo>();
 			enterAircraft = targetActor.TraitOrDefault<Aircraft>();
 
@@ -64,7 +66,8 @@ namespace OpenRA.Mods.Common.Activities
 
 				// Make sure the target hasn't changed while entering
 				// OnEnterComplete is only called if targetActor is alive
-				if (targetActor != enterActor)
+				if (targetActor != enterActor || !targetActor.IsInWorld || targetActor.IsDead || targetActor.Generation != enterGeneration ||
+					!enterCargo.AcceptsOccupant(self))
 					return;
 
 				if (!enterCargo.CanLoad(self))

@@ -157,7 +157,7 @@ namespace OpenRA.Mods.Common.Server
 					server.LobbyInfo.Clients.Add(client);
 
 					if (client.Slot != null && server.Map.Players.Players.TryGetValue(client.Slot, out var player))
-						S.SyncClientToPlayerReference(client, player);
+						server.SyncClientToPlayerReference(client, player);
 				}
 			}
 

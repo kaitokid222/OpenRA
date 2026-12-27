@@ -31,10 +31,18 @@ namespace OpenRA.Mods.Common.Traits
 		public readonly int DockWait = 10;
 
 		[Desc("Actual client facing when docking.")]
-		public readonly WAngle DockAngle = WAngle.Zero;
+		public WAngle DockAngle = WAngle.Zero;
 
 		[Desc("Docking cell relative to the centre of the actor.")]
-		public readonly WVec DockOffset = WVec.Zero;
+		public WVec DockOffset = WVec.Zero;
+
+		public DockHostInfo Rotated(WVec offset, WAngle rotation)
+		{
+			var result = (DockHostInfo)MemberwiseClone();
+			result.DockOffset = offset;
+			result.DockAngle += rotation;
+			return result;
+		}
 
 		[Desc("Does client need to be dragged in?")]
 		public readonly bool IsDragRequired = false;

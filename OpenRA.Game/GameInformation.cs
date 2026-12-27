@@ -27,6 +27,8 @@ namespace OpenRA
 		public string Version;
 
 		public string MapUid;
+		public string PackageSelection;
+		public string PackageRuntime;
 		public string MapTitle;
 		public int FinalGameTick;
 

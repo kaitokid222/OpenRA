@@ -28,6 +28,8 @@ namespace OpenRA.Mods.Common.Effects
 		int delay;
 		bool initialized;
 
+		public bool IsDecoration { get => anim.IsDecoration; set => anim.IsDecoration = value; }
+
 		// Facing is last on these overloads partially for backwards compatibility with previous main ctor revision
 		// and partially because most effects don't need it. The latter is also the reason for placement of 'delay'.
 		public SpriteEffect(WPos pos, World world, string image, string sequence, string palette,

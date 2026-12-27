@@ -23,6 +23,7 @@ namespace OpenRA.Mods.Common.Widgets.Logic
 	}
 
 	[IncludeChromeLogicArgsFluentReferences(nameof(DynamicFluentReferences))]
+	[IncludeStaticFluentReferences(typeof(DisplaySettingsPrompt))]
 	public class SettingsLogic : ChromeLogic, ISettingsLogic
 	{
 		[FluentReference]
@@ -80,6 +81,8 @@ namespace OpenRA.Mods.Common.Widgets.Logic
 		[ObjectCreator.UseCtor]
 		public SettingsLogic(Widget widget, Action onExit, WorldRenderer worldRenderer, Dictionary<string, MiniYaml> logicArgs, ModData modData)
 		{
+			var originalDisplay = Game.Settings.Graphics.Clone();
+			DisplaySettingsTransaction.Begin(originalDisplay);
 			panelContainer = widget.Get("PANEL_CONTAINER");
 			var panelTemplate = panelContainer.Get<ContainerWidget>("PANEL_TEMPLATE");
 			panelContainer.RemoveChild(panelTemplate);
@@ -93,7 +96,7 @@ namespace OpenRA.Mods.Common.Widgets.Logic
 
 			if (logicArgs.TryGetValue("Panels", out var settingsPanels))
 			{
-				panels = settingsPanels.ToDictionary(kv => kv.Value);
+				panels = settingsPanels.ToDictionary(kv => FluentProvider.GetMessage(kv.Value));
 
 				foreach (var panel in panels)
 				{
@@ -113,11 +116,18 @@ namespace OpenRA.Mods.Common.Widgets.Logic
 			widget.Get<ButtonWidget>("BACK_BUTTON").OnClick = () =>
 			{
 				needsRestart |= leavePanelActions[activePanel]();
-				Game.Settings.Save();
+				var current = Game.Settings;
 
 				void CloseAndExit() { Ui.CloseWindow(); onExit(); }
-				if (needsRestart)
+				void SaveAndExit()
 				{
+					current.Save();
+					if (!needsRestart)
+					{
+						CloseAndExit();
+						return;
+					}
+
 					void NoRestart() => ConfirmationDialogs.ButtonPrompt(modData,
 						title: SettingsSaveTitle,
 						text: SettingsSavePrompt,
@@ -138,8 +148,14 @@ namespace OpenRA.Mods.Common.Widgets.Logic
 						onCancel: CloseAndExit,
 						cancelText: RestartCancel);
 				}
+
+				if (DisplaySettingsTransaction.HasChanges(originalDisplay, current.Graphics))
+					DisplaySettingsPrompt.Show(SaveAndExit, CloseAndExit);
 				else
-					CloseAndExit();
+				{
+					DisplaySettingsTransaction.Confirm();
+					SaveAndExit();
+				}
 			};
 
 			widget.Get<ButtonWidget>("RESET_BUTTON").OnClick = () =>

@@ -36,6 +36,9 @@ namespace OpenRA.Mods.Common.Traits.Render
 		[Desc("Turreted 'Turret' key to display")]
 		public readonly string Turret = "primary";
 
+		[Desc("Depth layer above the hull when actor occlusion is enabled.")]
+		public readonly int ActorDepthLayer = 1;
+
 		[Desc("Render recoil")]
 		public readonly bool Recoils = true;
 
@@ -51,7 +54,7 @@ namespace OpenRA.Mods.Common.Traits.Render
 				.First(tt => tt.Turret == Turret);
 
 			var turretFacing = t.WorldFacingFromInit(init);
-			var anim = new Animation(init.World, image, turretFacing);
+			var anim = new Animation(init.World, image, turretFacing) { ActorDepthLayer = ActorDepthLayer };
 			anim.Play(RenderSprites.NormalizeSequence(anim, init.GetDamageState(), Sequence));
 
 			var facing = init.GetFacing();
@@ -89,7 +92,10 @@ namespace OpenRA.Mods.Common.Traits.Render
 			arms = self.TraitsImplementing<Armament>()
 				.Where(w => w.Info.Turret == info.Turret).ToArray();
 
-			DefaultAnimation = new Animation(self.World, rs.GetImage(self), () => t.WorldOrientation.Yaw);
+			DefaultAnimation = new Animation(self.World, rs.GetImage(self), () => t.WorldOrientation.Yaw)
+			{
+				ActorDepthLayer = info.ActorDepthLayer
+			};
 			DefaultAnimation.PlayRepeating(NormalizeSequence(self, info.Sequence));
 			rs.Add(new AnimationWithOffset(DefaultAnimation,
 				() => TurretOffset(self),

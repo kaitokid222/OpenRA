@@ -143,7 +143,7 @@ namespace OpenRA.Mods.Common.Projectiles
 		public virtual IProjectile Create(ProjectileArgs args) { return new Bullet(this, args); }
 	}
 
-	public class Bullet : IProjectile, ISync
+	public class Bullet : IProjectile, ISync, IRecoveryState
 	{
 		readonly BulletInfo info;
 		protected readonly ProjectileArgs Args;
@@ -166,6 +166,17 @@ namespace OpenRA.Mods.Common.Projectiles
 		int remainingBounces;
 
 		protected bool FlightLengthReached => ticks >= length;
+
+		void IRecoveryState.WriteRecoveryState(System.IO.BinaryWriter w)
+		{
+			w.Write(Args.SourceActor?.ActorID ?? uint.MaxValue);
+			w.Write(facing.Angle);
+			w.Write(angle.Angle);
+			w.Write(speed.Length);
+			w.Write(length);
+			w.Write(ticks);
+			w.Write(remainingBounces);
+		}
 
 		public Bullet(BulletInfo info, ProjectileArgs args)
 		{

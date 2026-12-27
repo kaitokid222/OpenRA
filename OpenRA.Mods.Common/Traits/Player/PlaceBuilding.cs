@@ -75,7 +75,16 @@ namespace OpenRA.Mods.Common.Traits
 					return;
 
 				var actorInfo = self.World.Map.Rules.Actors[order.TargetString];
-				var queue = targetActor.TraitsImplementing<ProductionQueue>()
+				var queues = targetActor.TraitsImplementing<ProductionQueue>();
+
+				// Older orders may identify a construction yard for a now player-wide queue.
+				if (targetActor != self && targetActor.Owner == self.Owner && !queues.Any())
+				{
+					var types = targetActor.TraitsImplementing<Production>().SelectMany(p => p.Info.Produces);
+					queues = self.TraitsImplementing<ProductionQueue>().Where(q => types.Contains(q.Info.Type));
+				}
+
+				var queue = queues
 					.FirstOrDefault(q => q.CanBuild(actorInfo) && q.AllQueued().Any(i => i.Done && i.Item == order.TargetString));
 
 				if (queue == null)
@@ -99,13 +108,18 @@ namespace OpenRA.Mods.Common.Traits
 						actorInfo = self.World.Map.Rules.Actors[variant];
 				}
 
-				var producer = queue.MostLikelyProducer();
+				var producer = queue.ProducerForItem(item);
 				var faction = producer.Trait?.Faction ?? self.Owner.Faction.InternalName;
 				var buildingInfo = actorInfo.TraitInfo<BuildingInfo>();
 
 				var buildableInfo = actorInfo.TraitInfoOrDefault<BuildableInfo>();
 				if (buildableInfo != null && buildableInfo.ForceFaction != null)
 					faction = buildableInfo.ForceFaction;
+
+				if (os == "LineBuild" && (!actorInfo.HasTraitInfo<LineBuildInfo>() ||
+					!w.CanPlaceBuilding(targetLocation, actorInfo, buildingInfo, null) ||
+					!buildingInfo.IsCloseEnoughToBase(w, order.Player, actorInfo, targetLocation)))
+					return;
 
 				var replaceableTypes = actorInfo.TraitInfos<ReplacementInfo>()
 					.SelectMany(r => r.ReplaceableTypes)

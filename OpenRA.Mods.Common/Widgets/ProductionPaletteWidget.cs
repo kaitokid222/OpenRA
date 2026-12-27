@@ -99,6 +99,8 @@ namespace OpenRA.Mods.Common.Widgets
 		public int MinimumRows = 4;
 		public int MaximumRows = int.MaxValue;
 
+		// Slots occupied by fixed actions placed before the scrollable production items.
+		public int PinnedSlots;
 		public int IconRowOffset = 0;
 		public int MaxIconRowOffset = int.MaxValue;
 
@@ -202,7 +204,7 @@ namespace OpenRA.Mods.Common.Widgets
 		{
 			get
 			{
-				var totalRows = (TotalIconCount + Columns - 1) / Columns;
+				var totalRows = (PinnedSlots + TotalIconCount + Columns - 1) / Columns;
 
 				return IconRowOffset < totalRows - MaxIconRowOffset;
 			}
@@ -313,7 +315,7 @@ namespace OpenRA.Mods.Common.Widgets
 
 		public void PickUpCompletedBuilding()
 		{
-			PickUpCompletedBuildingIcon(CurrentQueue.CurrentItem());
+			PickUpCompletedBuildingIcon(CurrentQueue.AllQueued().FirstOrDefault(i => i.Done));
 		}
 
 		bool HandleLeftClick(ProductionItem item, ProductionIcon icon, int handleCount, Modifiers modifiers)
@@ -507,10 +509,11 @@ namespace OpenRA.Mods.Common.Widgets
 			var rb = RenderBounds;
 			var faction = producer.Trait.Faction;
 
-			foreach (var item in AllBuildables.Skip(IconRowOffset * Columns).Take(MaxIconRowOffset * Columns))
+			foreach (var item in AllBuildables.Skip(IconRowOffset * Columns).Take(MaxIconRowOffset * Columns - PinnedSlots))
 			{
-				var x = DisplayedIconCount % Columns;
-				var y = DisplayedIconCount / Columns;
+				var slot = PinnedSlots + DisplayedIconCount;
+				var x = slot % Columns;
+				var y = slot / Columns;
 				var rect = new Rectangle(rb.X + x * (IconSize.X + IconMargin.X), rb.Y + y * (IconSize.Y + IconMargin.Y), IconSize.X, IconSize.Y);
 
 				var rsi = item.TraitInfo<RenderSpritesInfo>();
@@ -530,7 +533,8 @@ namespace OpenRA.Mods.Common.Widgets
 					IconClockPalette = worldRenderer.Palette(ClockPalette),
 					IconDarkenPalette = worldRenderer.Palette(NotBuildablePalette),
 					Pos = rect.Location.ToVector2(),
-					Queued = currentQueue.AllQueued().Where(a => a.Item == item.Name).ToList(),
+					Queued = currentQueue.AllQueued().Where(a => a.Item == item.Name)
+						.OrderByDescending(a => a.Done).ThenByDescending(currentQueue.IsProducing).ToList(),
 					ProductionQueue = currentQueue
 				};
 

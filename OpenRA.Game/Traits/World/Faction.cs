@@ -9,7 +9,10 @@
  */
 #endregion
 
+using System;
 using System.Collections.Frozen;
+using System.Collections.Generic;
+using System.Linq;
 
 namespace OpenRA.Traits
 {
@@ -35,6 +38,32 @@ namespace OpenRA.Traits
 		public readonly string Description = null;
 
 		public readonly bool Selectable = true;
+		public readonly string[] Slots = [];
+
+		public static bool AllowsBot(PlayerReference slot, IBotInfo bot) => slot.AllowBots &&
+			(slot.AllowedBots.Length == 0 || slot.AllowedBots.Contains(bot.Type));
+
+		// Slots, bot profiles and random selection share one set of eligible factions.
+		public static FactionInfo[] Available(IEnumerable<FactionInfo> factions, PlayerReference slot, IBotInfo bot = null)
+		{
+			if (bot != null && !AllowsBot(slot, bot))
+				return [];
+
+			var allowed = factions.Where(f =>
+				(f.Selectable || (slot.LockFaction && slot.Faction == f.InternalName)) &&
+				(f.Slots.Length == 0 || f.Slots.Contains(slot.Name))).ToArray();
+			var normal = allowed.Where(f => f.RandomFactionMembers.Count == 0 &&
+				(slot.AllowedFactions.Length == 0 || slot.AllowedFactions.Contains(f.InternalName)) &&
+				(bot == null || bot.Factions.Length == 0 || bot.Factions.Contains(f.InternalName))).ToArray();
+			var ids = normal.Select(f => f.InternalName).ToHashSet();
+			return normal.Concat(allowed.Where(f => f.RandomFactionMembers.Overlaps(ids))).ToArray();
+		}
+
+		public static string[] Choices(IEnumerable<FactionInfo> factions, PlayerReference slot, IBotInfo bot = null)
+		{
+			return Available(factions, slot, bot).Where(f => !slot.LockFaction || slot.Faction == f.InternalName)
+				.Select(f => f.InternalName).ToArray();
+		}
 	}
 
 	public class Faction { /* we're only interested in the Info */ }

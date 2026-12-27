@@ -91,6 +91,10 @@ namespace OpenRA
 	[YamlNode("Server", shared: true)]
 	public class ServerSettings : SettingsModule
 	{
+		[Desc("Enable verified resynchronization and seat recovery for multiplayer matches.")]
+		public bool EnableRecovery = false;
+		public int RecoveryCacheSeconds = 120;
+
 		[Desc("Sets the server name.")]
 		public string Name = "";
 
@@ -247,6 +251,9 @@ namespace OpenRA
 
 		[Desc("Screen resolution in windowed mode.")]
 		public int2 WindowedSize = new(1024, 768);
+		public int2 WindowPosition = new(int.MinValue, int.MinValue);
+		public bool WindowMaximized = false;
+		public bool UseCustomWindowChrome = true;
 
 		public bool CursorDouble = false;
 		public WorldViewport ViewportDistance = WorldViewport.Medium;
@@ -318,6 +325,9 @@ namespace OpenRA
 	[YamlNode("Game", shared: true)]
 	public class GameSettings : SettingsModule
 	{
+		[Desc("Preferred interface language; empty uses the mod default. Applied after restart.")]
+		public string Language = "";
+
 		public string Platform = "Default";
 
 		public bool ViewportEdgeScroll = true;

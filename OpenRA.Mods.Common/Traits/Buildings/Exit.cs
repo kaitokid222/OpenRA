@@ -21,11 +21,20 @@ namespace OpenRA.Mods.Common.Traits
 	public class ExitInfo : ConditionalTraitInfo, Requires<IOccupySpaceInfo>
 	{
 		[Desc("Offset at which that the exiting actor is spawned relative to the center of the producing actor.")]
-		public readonly WVec SpawnOffset = WVec.Zero;
+		public WVec SpawnOffset = WVec.Zero;
 
 		[Desc("Cell offset where the exiting actor enters the ActorMap relative to the topleft cell of the producing actor.")]
-		public readonly CVec ExitCell = CVec.Zero;
-		public readonly WAngle? Facing = null;
+		public CVec ExitCell = CVec.Zero;
+		public WAngle? Facing = null;
+
+		public ExitInfo Rotated(CVec cell, WVec offset, WAngle rotation)
+		{
+			var result = (ExitInfo)MemberwiseClone();
+			result.ExitCell = cell;
+			result.SpawnOffset = offset;
+			result.Facing += rotation;
+			return result;
+		}
 
 		[Desc("Type tags on this exit.")]
 		public readonly FrozenSet<string> ProductionTypes = [];

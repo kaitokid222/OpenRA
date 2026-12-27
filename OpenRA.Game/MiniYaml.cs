@@ -411,13 +411,12 @@ namespace OpenRA
 			if (sourcesList.Count == 0)
 				return [];
 
-			var tree = sourcesList
+			var merged = sourcesList
 				.Where(s => s != null)
 				.Select(s => s as IReadOnlyCollection<MiniYamlNode> ?? s.ToList())
 				.Select(MergeSelfPartial)
-				.Aggregate(MergePartial)
-				.Where(n => n.Key != null)
-				.ToDictionary(n => n.Key, n => n.Value);
+				.Aggregate(MergePartial);
+			var tree = merged.Where(n => n.Key != null).ToDictionary(n => n.Key, n => n.Value);
 
 			var resolved = new Dictionary<string, MiniYaml>(tree.Count);
 			foreach (var kv in tree)
@@ -429,10 +428,17 @@ namespace OpenRA
 			}
 
 			// Resolve any top-level removals (e.g. removing whole actor blocks)
-			var nodes = new MiniYaml("", resolved.Select(kv => new MiniYamlNode(kv.Key, kv.Value)));
+			var nodes = new MiniYaml("", merged.Where(n => n.Key != null)
+				.Select(n => new MiniYamlNode(n.Key, resolved[n.Key], null, n.Location)));
 			var result = ResolveInherits(nodes, tree, []);
 			return result as List<MiniYamlNode> ?? result.ToList();
 		}
+
+		// Inherited scalars must report the file and line that supplied their
+		// effective value. A container-only override preserves the prior scalar.
+		static MiniYamlNode WithMergedValue(MiniYamlNode original, MiniYamlNode overlay, MiniYaml value) =>
+			overlay.Value.Value != null ? new MiniYamlNode(original.Key, value, original.Comment, overlay.Location) :
+				original.WithValue(value);
 
 		static void MergeIntoResolved(MiniYamlNode overrideNode, List<MiniYamlNode> existingNodes, HashSet<string> existingNodeKeys,
 			Dictionary<string, MiniYaml> tree, ImmutableDictionary<string, MiniYamlNode.SourceLocation> inherited)
@@ -451,7 +457,7 @@ namespace OpenRA
 				value = value.WithNodes(nodes);
 
 			if (existingNode != null)
-				existingNodes[existingNodeIndex] = existingNode.WithValue(value);
+				existingNodes[existingNodeIndex] = WithMergedValue(existingNode, overrideNode, value);
 			else
 				existingNodes.Add(overrideNode.WithValue(value));
 		}
@@ -523,7 +529,7 @@ namespace OpenRA
 					// Node with the same key has already been added: merge new node over the existing one
 					var originalIndex = IndexOfKey(ret, n.Key);
 					var original = ret[originalIndex];
-					ret[originalIndex] = original.WithValue(MergePartial(original.Value, n.Value));
+					ret[originalIndex] = WithMergedValue(original, n, MergePartial(original.Value, n.Value));
 				}
 			}
 
@@ -643,7 +649,10 @@ namespace OpenRA
 
 				// A previous node is present with no intervening Removal.
 				// We should merge the new one into it, in place.
-				ret[previousNodeIndex] = node.WithValue(MergePartial(ret[previousNodeIndex].Value, node.Value));
+				var previous = ret[previousNodeIndex];
+				var result = MergePartial(previous.Value, node.Value);
+				ret[previousNodeIndex] = node.Value.Value == null && previous.Value.Value != null ?
+					new MiniYamlNode(node.Key, result, node.Comment, previous.Location) : node.WithValue(result);
 			}
 
 			return ret;

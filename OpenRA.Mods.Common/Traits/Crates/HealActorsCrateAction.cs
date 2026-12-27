@@ -38,7 +38,7 @@ namespace OpenRA.Mods.Common.Traits
 		{
 			foreach (var healable in collector.World.ActorsWithTrait<IHealth>().Where(tp => tp.Actor.Owner == collector.Owner))
 				if (!healable.Trait.IsDead && (info.TargetTypes.IsEmpty || info.TargetTypes.Overlaps(healable.Actor.GetEnabledTargetTypes())))
-					healable.Trait.InflictDamage(healable.Actor, healable.Actor, new Damage(-(healable.Trait.MaxHP - healable.Trait.HP)), true);
+					healable.Trait.InflictDamage(healable.Actor, healable.Actor, Damage.FromMilli(healable.Trait.MilliHP - healable.Trait.MaxMilliHP), true);
 
 			base.Activate(collector);
 		}

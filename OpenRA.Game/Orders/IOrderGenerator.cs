@@ -14,6 +14,9 @@ using OpenRA.Graphics;
 
 namespace OpenRA.Orders
 {
+	// Targeting modes that always confirm with the left button, including on the radar.
+	public interface ILeftClickOrderGenerator : IOrderGenerator { }
+
 	public interface IOrderGenerator
 	{
 		MouseButton ActionButton { get; }

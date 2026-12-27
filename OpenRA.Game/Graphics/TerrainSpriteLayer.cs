@@ -10,7 +10,6 @@
 #endregion
 
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Numerics;
 using System.Runtime.CompilerServices;
@@ -33,7 +32,7 @@ namespace OpenRA.Graphics
 		readonly IVertexBuffer<Vertex> vertexBuffer;
 		readonly Vertex[] vertices;
 		readonly bool[] ignoreTint;
-		readonly HashSet<int> dirtyRows = [];
+		readonly bool[] dirtyRows;
 		readonly int indexRowStride;
 		readonly int vertexRowStride;
 		readonly bool restrictToBounds;
@@ -51,6 +50,7 @@ namespace OpenRA.Graphics
 			sheets = new Sheet[SpriteRenderer.SheetCount];
 			BlendMode = blendMode;
 			map = world.Map;
+			dirtyRows = new bool[map.MapSize.Height];
 
 			vertexRowStride = 4 * map.MapSize.Width;
 			vertices = new Vertex[vertexRowStride * map.MapSize.Height];
@@ -83,8 +83,7 @@ namespace OpenRA.Graphics
 				vertices[i] = new Vertex(v.X, v.Y, v.Z, v.S, v.T, v.U, v.V, c, v.R, v.G, v.B, v.A);
 			}
 
-			for (var row = 0; row < map.MapSize.Height; row++)
-				dirtyRows.Add(row);
+			Array.Fill(dirtyRows, true);
 		}
 
 		public void Clear(CPos cell)
@@ -145,7 +144,7 @@ namespace OpenRA.Graphics
 				vertices[offset + i] = new Vertex(v.X, v.Y, v.Z, v.S, v.T, v.U, v.V, v.C, v.A * weights[i], v.A);
 			}
 
-			dirtyRows.Add(uv.V);
+			dirtyRows[uv.V] = true;
 		}
 
 		int GetOrAddSheetIndex(Sheet sheet)
@@ -170,6 +169,24 @@ namespace OpenRA.Graphics
 
 		public void Update(MPos uv, Sprite sprite, PaletteReference palette, in Vector3 pos, float scale, float alpha, bool ignoreTint)
 		{
+			// The vertex buffer does not have geometry for cells outside the map.
+			if (!map.Tiles.Contains(uv))
+				return;
+
+			var offset = vertexRowStride * uv.V + 4 * uv.U;
+
+			// Empty, unlit cells have no visible geometry. This is the common
+			// case when clearing a large area of fog for an observer.
+			if (sprite == null && ignoreTint && emptySprite.Bounds.IsEmpty)
+			{
+				vertices.AsSpan(offset, 4).Clear();
+				palettes[uv.V * map.MapSize.Width + uv.U] = null;
+				if (this.ignoreTint != null)
+					this.ignoreTint[offset] = true;
+				dirtyRows[uv.V] = true;
+				return;
+			}
+
 			int2 samplers;
 			if (sprite != null)
 			{
@@ -190,11 +207,6 @@ namespace OpenRA.Graphics
 				samplers = int2.Zero;
 			}
 
-			// The vertex buffer does not have geometry for cells outside the map
-			if (!map.Tiles.Contains(uv))
-				return;
-
-			var offset = vertexRowStride * uv.V + 4 * uv.U;
 			Util.FastCreateQuad(vertices, pos, sprite, samplers, palette?.TextureIndex ?? 0, offset, scale * sprite.Size, alpha * Vector3.One, alpha);
 			palettes[uv.V * map.MapSize.Width + uv.U] = palette;
 
@@ -204,27 +216,37 @@ namespace OpenRA.Graphics
 				UpdateTint(uv);
 			}
 
-			dirtyRows.Add(uv.V);
+			dirtyRows[uv.V] = true;
+		}
+
+		public (int First, int End) VisibleRows(Viewport viewport)
+		{
+			var cells = restrictToBounds ? viewport.VisibleCellsInsideBounds : viewport.AllVisibleCells;
+			var firstRow = cells.CandidateMapCoords.TopLeft.V.Clamp(0, map.MapSize.Height);
+			var lastRow = (cells.CandidateMapCoords.BottomRight.V + 1).Clamp(firstRow, map.MapSize.Height);
+			return (firstRow, lastRow);
 		}
 
 		public void Draw(Viewport viewport)
 		{
-			var cells = restrictToBounds ? viewport.VisibleCellsInsideBounds : viewport.AllVisibleCells;
-
-			// Only draw the rows that are visible.
-			var firstRow = cells.CandidateMapCoords.TopLeft.V.Clamp(0, map.MapSize.Height);
-			var lastRow = (cells.CandidateMapCoords.BottomRight.V + 1).Clamp(firstRow, map.MapSize.Height);
-
+			var (firstRow, lastRow) = VisibleRows(viewport);
 			Game.Renderer.Flush();
 
-			// Flush any visible changes to the GPU
-			for (var row = firstRow; row <= lastRow; row++)
+			// Coalesce contiguous rows on camera jumps. Keep each upload inside
+			// the threaded renderer's pooled buffer to avoid synchronous copies.
+			var rowsPerBatch = Math.Max(1, Game.Renderer.TempVertexBufferSize / vertexRowStride);
+			for (var row = firstRow; row < lastRow;)
 			{
-				if (!dirtyRows.Remove(row))
+				var start = row++;
+				if (!dirtyRows[start])
 					continue;
 
-				var rowOffset = vertexRowStride * row;
-				vertexBuffer.SetData(vertices, rowOffset, rowOffset, vertexRowStride);
+				while (row < lastRow && row - start < rowsPerBatch && dirtyRows[row])
+					row++;
+
+				Array.Clear(dirtyRows, start, row - start);
+				var rowOffset = vertexRowStride * start;
+				vertexBuffer.SetData(vertices, rowOffset, rowOffset, vertexRowStride * (row - start));
 			}
 
 			Game.Renderer.WorldSpriteRenderer.DrawVertexBuffer(

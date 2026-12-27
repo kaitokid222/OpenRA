@@ -217,8 +217,7 @@ namespace OpenRA.Mods.Common.Traits.BotModules.Squads
 					// High dmg/low ROF weapons shouldn't be rated too low as high dmg/shot can outweigh mere dps due to likelier 1-hit-kills.
 					// TODO: Revisit this at some point to replace the arbitrary cap with something smarter.
 					var totalReloadDelay = arm.Weapon.ReloadDelay + (arm.Weapon.BurstDelays[0] * (burst - 1)).Clamp(1, 200);
-					var damageWarheads = arm.Weapon.Warheads.OfType<DamageWarhead>();
-					foreach (var warhead in damageWarheads)
+					foreach (var (warhead, _) in arm.Weapon.KnownDamage())
 						sumOfDamage += warhead.Damage * burst / totalReloadDelay * 100;
 				}
 

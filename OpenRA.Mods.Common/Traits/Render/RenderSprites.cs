@@ -30,10 +30,18 @@ namespace OpenRA.Mods.Common.Traits.Render
 	public class RenderSpritesInfo : TraitInfo, IRenderActorPreviewInfo
 	{
 		[Desc("The sequence name that defines the actor sprites. Defaults to the actor name.")]
-		public readonly string Image = null;
+		public string Image = null;
 
 		[Desc("A dictionary of faction-specific image overrides.")]
-		public readonly FrozenDictionary<string, string> FactionImages = null;
+		public FrozenDictionary<string, string> FactionImages = null;
+
+		public RenderSpritesInfo WithImageSuffix(string actorName, string suffix)
+		{
+			var result = (RenderSpritesInfo)MemberwiseClone();
+			result.Image = (Image ?? actorName) + suffix;
+			result.FactionImages = FactionImages?.ToFrozenDictionary(p => p.Key, p => p.Value + suffix);
+			return result;
+		}
 
 		[PaletteReference]
 		[Desc("Custom palette name")]
@@ -93,6 +101,9 @@ namespace OpenRA.Mods.Common.Traits.Render
 		sealed class AnimationWrapper
 		{
 			public readonly AnimationWithOffset Animation;
+			public readonly bool IsBody;
+			public AnimationWithOffset Override;
+			public AnimationWithOffset Display => Override ?? Animation;
 			public readonly string Palette;
 			public readonly bool IsPlayerPalette;
 			public PaletteReference PaletteReference { get; private set; }
@@ -101,9 +112,10 @@ namespace OpenRA.Mods.Common.Traits.Render
 			WVec cachedOffset;
 			ISpriteSequence cachedSequence;
 
-			public AnimationWrapper(AnimationWithOffset animation, string palette, bool isPlayerPalette)
+			public AnimationWrapper(AnimationWithOffset animation, string palette, bool isPlayerPalette, bool isBody)
 			{
 				Animation = animation;
+				IsBody = isBody;
 				Palette = palette;
 				IsPlayerPalette = isPlayerPalette;
 			}
@@ -130,7 +142,7 @@ namespace OpenRA.Mods.Common.Traits.Render
 				// Return to the caller whether the renderable position or size has changed
 				var visible = IsVisible;
 				var offset = Animation.OffsetFunc?.Invoke() ?? WVec.Zero;
-				var sequence = Animation.Animation.CurrentSequence;
+				var sequence = Display.Animation.CurrentSequence;
 
 				var updated = visible != cachedVisible || offset != cachedOffset || sequence != cachedSequence;
 				cachedVisible = visible;
@@ -146,6 +158,11 @@ namespace OpenRA.Mods.Common.Traits.Render
 		readonly List<AnimationWrapper> anims = [];
 		readonly IEnumerable<IRenderable> renderables;
 		bool shouldRefreshPalettes;
+		AnimationWrapper playingBody;
+		long bodyTime;
+		int bodyPriority;
+		bool bodyInterruptible;
+		public Animation BodyOverride => playingBody?.Override.Animation;
 		string cachedImage;
 
 		public static Func<WAngle> MakeFacingFunc(Actor self)
@@ -207,16 +224,24 @@ namespace OpenRA.Mods.Common.Traits.Render
 				if (!a.IsVisible)
 					continue;
 
-				foreach (var r in a.Animation.Render(self, a.PaletteReference))
+				foreach (var r in a.Display.Render(self, a.PaletteReference))
 					yield return r;
 			}
+		}
+
+		public void CopyVisibleAnimationsTo(List<AnimationWithOffset> result)
+		{
+			result.Clear();
+			foreach (var a in anims)
+				if (a.IsVisible)
+					result.Add(a.Display);
 		}
 
 		public virtual IEnumerable<Rectangle> ScreenBounds(Actor self, WorldRenderer wr)
 		{
 			foreach (var a in anims)
 				if (a.IsVisible)
-					yield return a.Animation.ScreenBounds(self, wr);
+					yield return a.Display.ScreenBounds(self, wr);
 		}
 
 		void ITick.Tick(Actor self)
@@ -226,6 +251,20 @@ namespace OpenRA.Mods.Common.Traits.Render
 
 		protected virtual void Tick(Actor self)
 		{
+			// Keep the regular body ticking underneath, including attack callbacks.
+			// When the temporary sequence ends we resume the current movement state.
+			if (playingBody != null)
+			{
+				bodyTime -= 40;
+				if (bodyTime <= 0 || !playingBody.IsVisible)
+				{
+					playingBody.Override = null;
+					playingBody = null;
+				}
+				else
+					BodyOverride.Tick();
+			}
+
 			var updated = false;
 			foreach (var a in anims)
 				updated |= a.Tick();
@@ -234,7 +273,37 @@ namespace OpenRA.Mods.Common.Traits.Render
 				self.World.ScreenMap.AddOrUpdate(self);
 		}
 
+		public bool PlayBodyAnimation(Actor self, string sequence, int repetitions, int priority, bool interruptible)
+		{
+			var body = anims.FirstOrDefault(a => a.IsBody && a.IsVisible);
+			if (body == null || repetitions <= 0 || !body.Animation.Animation.HasSequence(sequence))
+				return false;
+
+			// Only the visual changes. Competing cosmetic requests must not change
+			// whether an otherwise valid gameplay effect succeeds.
+			if (playingBody != null && (!bodyInterruptible || priority < bodyPriority))
+				return true;
+
+			var layer = body.Animation;
+			var animation = new Animation(self.World, layer.Animation.Name, MakeFacingFunc(self))
+			{
+				ActorDepthLayer = layer.Animation.ActorDepthLayer
+			};
+			animation.PlayRepeating(sequence);
+			if (playingBody != null)
+				playingBody.Override = null;
+			playingBody = body;
+			body.Override = new AnimationWithOffset(animation, layer.OffsetFunc, layer.DisableFunc, layer.ZOffset);
+			bodyTime = (long)animation.CurrentSequence.Tick * animation.CurrentSequence.Length * repetitions;
+			bodyPriority = priority;
+			bodyInterruptible = interruptible;
+			return true;
+		}
+
 		public void Add(AnimationWithOffset anim, string palette = null, bool isPlayerPalette = false)
+			=> Add(anim, palette, isPlayerPalette, false);
+
+		internal void Add(AnimationWithOffset anim, string palette, bool isPlayerPalette, bool isBody)
 		{
 			// Use defaults
 			if (palette == null)
@@ -244,7 +313,7 @@ namespace OpenRA.Mods.Common.Traits.Render
 			}
 
 			shouldRefreshPalettes = true;
-			anims.Add(new AnimationWrapper(anim, palette, isPlayerPalette));
+			anims.Add(new AnimationWrapper(anim, palette, isPlayerPalette, isBody));
 		}
 
 		public void Remove(AnimationWithOffset anim)

@@ -96,8 +96,6 @@ namespace OpenRA.Mods.Common.Traits
 		[VerifySync]
 		int chargeTick = 0;
 
-		bool isActive = false;
-
 		int activatedToken = Actor.InvalidConditionToken;
 
 		int chargedToken = Actor.InvalidConditionToken;
@@ -119,7 +117,7 @@ namespace OpenRA.Mods.Common.Traits
 		{
 			base.TraitDisabled(self);
 
-			if (isActive)
+			if (IsActive)
 				Deactivate(self);
 
 			// Reset charge.
@@ -169,11 +167,14 @@ namespace OpenRA.Mods.Common.Traits
 				ToggleState(self);
 		}
 
-		public bool CanToggle() => !IsTraitDisabled && !IsTraitPaused && ((!isActive && chargeTick >= chargeThreshold) || (isActive && Info.CanCancelCondition));
+		public int RemainingChargeTicks => IsActive ? 0 : System.Math.Max(0, chargeThreshold - chargeTick);
+		public bool IsActive { get; private set; }
+
+		public bool CanToggle() => !IsTraitDisabled && !IsTraitPaused && ((!IsActive && chargeTick >= chargeThreshold) || (IsActive && Info.CanCancelCondition));
 
 		public void ToggleState(Actor self)
 		{
-			if (isActive)
+			if (IsActive)
 			{
 				// Keep the percentage of the unused charge.
 				chargeTick = chargeTick * Info.ChargeDuration / Info.ConditionDuration;
@@ -195,7 +196,7 @@ namespace OpenRA.Mods.Common.Traits
 			if (activatedToken == Actor.InvalidConditionToken)
 				activatedToken = self.GrantCondition(Info.ActivatedCondition);
 
-			isActive = true;
+			IsActive = true;
 		}
 
 		void Deactivate(Actor self)
@@ -206,7 +207,7 @@ namespace OpenRA.Mods.Common.Traits
 			if (activatedToken != Actor.InvalidConditionToken)
 				activatedToken = self.RevokeCondition(activatedToken);
 
-			isActive = false;
+			IsActive = false;
 		}
 
 		void ITick.Tick(Actor self)
@@ -214,7 +215,7 @@ namespace OpenRA.Mods.Common.Traits
 			if (IsTraitDisabled || IsTraitPaused)
 				return;
 
-			if (isActive)
+			if (IsActive)
 			{
 				if (chargeTick > 0)
 					chargeTick--;
@@ -229,7 +230,7 @@ namespace OpenRA.Mods.Common.Traits
 
 			if (Info.ChargedCondition != null)
 			{
-				if (chargeTick < (isActive ? activatedChargeThreshold : chargeThreshold))
+				if (chargeTick < (IsActive ? activatedChargeThreshold : chargeThreshold))
 				{
 					if (chargedToken != Actor.InvalidConditionToken)
 						chargedToken = self.RevokeCondition(chargedToken);
@@ -247,12 +248,12 @@ namespace OpenRA.Mods.Common.Traits
 			if (IsTraitDisabled)
 				return 0f;
 
-			return isActive
+			return IsActive
 				? (float)chargeTick / Info.ConditionDuration
 				: (float)chargeTick / Info.ChargeDuration;
 		}
 
-		Color ISelectionBar.GetColor() { return isActive ? Info.ActivatedColor : Info.DeactivatedColor; }
+		Color ISelectionBar.GetColor() { return IsActive ? Info.ActivatedColor : Info.DeactivatedColor; }
 		bool ISelectionBar.DisplayWhenEmpty => Info.DisplayBarWhenEmpty;
 	}
 

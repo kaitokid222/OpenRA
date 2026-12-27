@@ -60,6 +60,13 @@ namespace OpenRA.Mods.Common.Traits
 		public override object Create(ActorInitializer init) { return new TerrainRenderer(init.World); }
 	}
 
+	// A mesh-based overlay may own the complete surface of a tile. The editor
+	// thumbnail and brush ghost still use its native terrain sprite.
+	public interface ITerrainSurfaceOverlay
+	{
+		bool ReplacesTile(CPos cell);
+	}
+
 	public sealed class TerrainRenderer : IRenderTerrain, IWorldLoaded, INotifyActorDisposing, ITiledTerrainRenderer
 	{
 		readonly Map map;
@@ -67,6 +74,7 @@ namespace OpenRA.Mods.Common.Traits
 		readonly DefaultTerrain terrainInfo;
 		readonly DefaultTileCache tileCache;
 		WorldRenderer worldRenderer;
+		ITerrainSurfaceOverlay surfaceOverlay;
 		bool disposed;
 
 		public TerrainRenderer(World world)
@@ -82,6 +90,7 @@ namespace OpenRA.Mods.Common.Traits
 		void IWorldLoaded.WorldLoaded(World world, WorldRenderer wr)
 		{
 			worldRenderer = wr;
+			surfaceOverlay = world.WorldActor.TraitOrDefault<ITerrainSurfaceOverlay>();
 			spriteLayer = new TerrainSpriteLayer(world, wr, tileCache.MissingTile, BlendMode.Alpha, world.Type != WorldType.Editor);
 			foreach (var cell in map.AllCells)
 				UpdateCell(cell);
@@ -97,7 +106,7 @@ namespace OpenRA.Mods.Common.Traits
 			if (terrainInfo.Templates.TryGetValue(tile.Type, out var template))
 				palette = ((DefaultTerrainTemplateInfo)template).Palette ?? palette;
 
-			var sprite = tileCache.TileSprite(tile);
+			var sprite = surfaceOverlay?.ReplacesTile(cell) == true ? null : tileCache.TileSprite(tile);
 			var paletteReference = worldRenderer.Palette(palette);
 			spriteLayer.Update(cell, sprite, paletteReference);
 		}

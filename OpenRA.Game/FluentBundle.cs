@@ -47,6 +47,12 @@ namespace OpenRA
 		{
 			Optional = optional;
 		}
+
+		public FluentReferenceAttribute(bool optional, params string[] requiredVariableNames)
+			: this(requiredVariableNames)
+		{
+			Optional = optional;
+		}
 	}
 
 	[AttributeUsage(AttributeTargets.Class)]

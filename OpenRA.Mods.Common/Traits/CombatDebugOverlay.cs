@@ -130,7 +130,9 @@ namespace OpenRA.Mods.Common.Traits
 				return;
 
 			var maxHP = healthInfo.MaxHP > 0 ? healthInfo.MaxHP : 1;
-			var damageText = $"{-e.Damage.Value} ({e.Damage.Value * 100 / maxHP}%)";
+			var delta = -e.Damage.MilliValue / (decimal)Damage.Scale;
+			var percentage = -delta * 100 / maxHP;
+			var damageText = $"{delta:0.###} ({percentage:0.##}%)";
 
 			self.World.AddFrameEndTask(w => w.Add(new FloatingText(self.CenterPosition, e.Attacker.OwnerColor(), damageText, 30)));
 		}

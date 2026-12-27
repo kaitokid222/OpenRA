@@ -71,6 +71,7 @@ namespace OpenRA.Mods.Common.Widgets.Logic
 			this.modData = modData;
 
 			rootMenu = widget;
+			Game.RunAfterTick(DisplaySettingsPrompt.CheckStartup);
 
 			// Menu buttons
 			var mainMenu = widget.Get("MAIN_MENU");

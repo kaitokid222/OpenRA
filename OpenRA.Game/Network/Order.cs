@@ -21,6 +21,9 @@ namespace OpenRA
 		Ping = 0x20,
 		SyncHash = 0x65,
 		TickScale = 0x76,
+		Recovery = 0x79,
+		RecoveryFrame = 0x7A,
+		LoadProgress = 0x7B,
 		Disconnect = 0xBF,
 		Handshake = 0xFE,
 		Fields = 0xFF
@@ -165,6 +168,9 @@ namespace OpenRA
 											return null;
 										else
 										{
+											if (numberOfTerrainPositions < 0 || numberOfTerrainPositions > (r.BaseStream.Length - r.BaseStream.Position) / 12)
+												throw new InvalidDataException("Invalid target position count.");
+
 											var terrainPositions = new WPos[numberOfTerrainPositions];
 											for (var i = 0; i < numberOfTerrainPositions; i++)
 												terrainPositions[i] = new WPos(r.ReadInt32(), r.ReadInt32(), r.ReadInt32());

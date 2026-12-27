@@ -163,6 +163,7 @@ label-script-error-panel-desc-c = Please send this file to the map author so tha
 label-mission-objective = Mission:
 checkbox-stats-objective = Destroy all opposition!
 label-stats-player = Player
+label-stats-average-ping = Ø Ping
 label-stats-faction = Faction
 label-stats-score = Score
 label-stats-actions = Actions

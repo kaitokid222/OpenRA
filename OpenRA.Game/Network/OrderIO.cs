@@ -196,7 +196,8 @@ namespace OpenRA.Network
 			}
 
 			// Wrong packet type
-			if (packet.Length >= 5 && (packet[4] == (byte)OrderType.Disconnect || packet[4] == (byte)OrderType.SyncHash))
+			if (packet.Length >= 5 && (packet[4] == (byte)OrderType.Disconnect || packet[4] == (byte)OrderType.SyncHash ||
+				packet[4] == (byte)OrderType.Recovery || packet[4] == (byte)OrderType.RecoveryFrame))
 			{
 				data = (0, null);
 				return false;

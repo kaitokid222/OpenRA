@@ -37,6 +37,9 @@ namespace OpenRA.Mods.Common.Traits.Render
 			"CenterPosition to draw the trail sprite at the current position.")]
 		public readonly TrailType Type = TrailType.Cell;
 
+		[Desc("Draw on the terrain depth plane instead of the actor plane.")]
+		public readonly bool GroundTrail = false;
+
 		[Desc("Should the trail be visible through fog.")]
 		public readonly bool VisibleThroughFog = false;
 
@@ -129,7 +132,7 @@ namespace OpenRA.Mods.Common.Traits.Render
 				{
 					var spawnFacing = Info.SpawnAtLastPosition ? cachedFacing : facing?.Facing ?? WAngle.Zero;
 
-					if (previouslySpawned && previousSpawnCell == spawnCell)
+					if (!Info.GroundTrail && previouslySpawned && previousSpawnCell == spawnCell)
 						spawnFacing = previousSpawnFacing;
 
 					var offsetRotation = Info.Offsets[offset].Rotate(body.QuantizeOrientation(self.Orientation));
@@ -137,8 +140,14 @@ namespace OpenRA.Mods.Common.Traits.Render
 					var pos = Info.Type == TrailType.CenterPosition ? spawnPosition + body.LocalToWorld(offsetRotation) :
 						self.World.Map.CenterOfCell(spawnCell);
 
+					if (Info.GroundTrail)
+						pos -= new WVec(WDist.Zero, WDist.Zero, self.World.Map.DistanceAboveTerrain(pos));
+
 					self.World.AddFrameEndTask(w => w.Add(new SpriteEffect(pos, spawnFacing, self.World, Info.Image,
-						Info.Sequences.Random(Game.CosmeticRandom), Info.Palette, Info.VisibleThroughFog)));
+						Info.Sequences.Random(Game.CosmeticRandom), Info.Palette, Info.VisibleThroughFog)
+					{
+						IsDecoration = Info.GroundTrail
+					}));
 
 					previouslySpawned = true;
 					previousSpawnCell = spawnCell;

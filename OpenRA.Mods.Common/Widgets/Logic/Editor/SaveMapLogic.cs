@@ -19,8 +19,23 @@ using OpenRA.Widgets;
 
 namespace OpenRA.Mods.Common.Widgets.Logic
 {
+	// Packaged products can expose system maps as editable templates while
+	// keeping every player-authored file in a writable user map directory.
+	public sealed class ReadOnlySystemMaps : IGlobalModData { }
+
 	public class SaveMapLogic : ChromeLogic
 	{
+		public static bool CanSaveInPlace(ModData modData, string packageName)
+		{
+			if (modData.GetOrNull<ReadOnlySystemMaps>() == null)
+				return true;
+
+			var parent = Path.GetDirectoryName(packageName);
+			return !string.IsNullOrEmpty(parent) && modData.MapCache.MapLocations.Any(kv =>
+				kv.Value == MapClassification.User && kv.Key is Folder folder
+				&& Path.GetRelativePath(folder.Name, parent) == ".");
+		}
+
 		enum MapFileType { Unpacked, OraMap }
 
 		struct MapFileTypeInfo
@@ -114,7 +129,7 @@ namespace OpenRA.Mods.Common.Widgets.Logic
 
 				foreach (var kv in modData.MapCache.MapLocations)
 				{
-					if (kv.Key is not Folder folder)
+					if (kv.Key is not Folder folder || (modData.GetOrNull<ReadOnlySystemMaps>() != null && kv.Value != MapClassification.User))
 						continue;
 
 					try
@@ -139,7 +154,7 @@ namespace OpenRA.Mods.Common.Widgets.Logic
 				}
 
 				// Prioritize MapClassification.User directories over system directories
-				selectedDirectory ??= writableDirectories.OrderByDescending(kv => kv.Classification).First();
+				selectedDirectory ??= writableDirectories.OrderByDescending(kv => kv.Classification).FirstOrDefault();
 
 				directoryDropdown.GetText = () => selectedDirectory?.DisplayName ?? "";
 				directoryDropdown.OnClick = () =>
@@ -218,7 +233,9 @@ namespace OpenRA.Mods.Common.Widgets.Logic
 			}
 
 			var save = widget.Get<ButtonWidget>("SAVE_BUTTON");
-			save.IsDisabled = () => string.IsNullOrWhiteSpace(filename.Text) || string.IsNullOrWhiteSpace(title.Text) || string.IsNullOrWhiteSpace(author.Text);
+			save.IsDisabled = () => selectedDirectory == null || string.IsNullOrWhiteSpace(filename.Text)
+				|| filename.Text.EndsWith('.') || filename.Text.EndsWith(' ') || filename.Text.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0
+				|| string.IsNullOrWhiteSpace(title.Text) || string.IsNullOrWhiteSpace(author.Text);
 
 			save.OnClick = () =>
 			{

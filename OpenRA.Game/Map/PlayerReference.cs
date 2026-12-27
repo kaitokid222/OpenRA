@@ -21,6 +21,8 @@ namespace OpenRA
 		public string Bot = null;
 		public string StartingUnitsClass = null;
 		public bool AllowBots = true;
+		public string[] AllowedFactions = [];
+		public string[] AllowedBots = [];
 		public bool Playable = false;
 		public bool Required = false;
 		public bool OwnsWorld = false;

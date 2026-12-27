@@ -94,7 +94,7 @@ namespace OpenRA.Mods.Common.Traits.Render
 			var rs = self.Trait<RenderSprites>();
 
 			DefaultAnimation = new Animation(init.World, rs.GetImage(self), RenderSprites.MakeFacingFunc(self));
-			rs.Add(new AnimationWithOffset(DefaultAnimation, null, () => IsTraitDisabled), info.Palette, info.IsPlayerPalette);
+			rs.Add(new AnimationWithOffset(DefaultAnimation, null, () => IsTraitDisabled), info.Palette, info.IsPlayerPalette, isBody: true);
 			PlayStandAnimation(self);
 
 			move = init.Self.Trait<IMove>();
@@ -136,8 +136,34 @@ namespace OpenRA.Mods.Common.Traits.Render
 			}
 		}
 
+		// Controllers may overlap, e.g. a gesture on the movement track.
+		// Releasing an older animation must leave the active one intact.
+		List<(int Token, string Sequence)> overrides;
+		int nextOverride;
+
+		public int PlayOverride(Actor self, string requested)
+		{
+			var sequence = NormalizeInfantrySequence(self, string.IsNullOrEmpty(requested) ? GetDisplayInfo().MoveSequence : requested);
+			if (!DefaultAnimation.HasSequence(sequence)) return 0;
+			var token = ++nextOverride;
+			(overrides ??= []).Add((token, sequence));
+			DefaultAnimation.PlayRepeating(sequence);
+			return token;
+		}
+
+		public void ReleaseOverride(Actor self, int token)
+		{
+			var index = overrides?.FindIndex(o => o.Token == token) ?? -1;
+			if (index < 0) return;
+			overrides.RemoveAt(index);
+			if (overrides.Count != index) return;
+			if (index == 0) PlayStandAnimation(self);
+			else DefaultAnimation.PlayRepeating(overrides[^1].Sequence);
+		}
+
 		protected virtual void Attacking(Actor self, Armament a, Barrel barrel)
 		{
+			if (overrides?.Count > 0) return;
 			var info = GetDisplayInfo();
 			var sequence = info.DefaultAttackSequence;
 
@@ -175,6 +201,7 @@ namespace OpenRA.Mods.Common.Traits.Render
 
 		protected virtual void Tick(Actor self)
 		{
+			if (overrides?.Count > 0) return;
 			if (rsm != null)
 			{
 				if (wasModifying != rsm.IsModifyingSequence)
@@ -197,7 +224,7 @@ namespace OpenRA.Mods.Common.Traits.Render
 
 		void INotifyIdle.TickIdle(Actor self)
 		{
-			if (!AllowIdleAnimation(self))
+			if (overrides?.Count > 0 || !AllowIdleAnimation(self))
 				return;
 
 			if (state == AnimationState.Waiting)

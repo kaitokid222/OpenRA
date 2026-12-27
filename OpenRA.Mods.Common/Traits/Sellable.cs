@@ -48,6 +48,13 @@ namespace OpenRA.Mods.Common.Traits
 		[Desc("Cursor to display when the sell order generator hovers over this actor.")]
 		public readonly string Cursor = "sell";
 
+		internal int Refund(Actor self, IHealth health)
+		{
+			// Keep fractional damage in the preview and the transaction. Only cash is rounded down.
+			var value = (decimal)self.GetSellValue() * RefundPercent;
+			return (int)(value * (health?.MilliHP ?? 1L) / (100m * (health?.MaxMilliHP ?? 1L)));
+		}
+
 		public override object Create(ActorInitializer init) { return new Sellable(init.Self, this); }
 	}
 
@@ -104,19 +111,6 @@ namespace OpenRA.Mods.Common.Traits
 			return false;
 		}
 
-		public string TooltipText
-		{
-			get
-			{
-				var sellValue = self.GetSellValue();
-
-				// Cast to long to avoid overflow when multiplying by the health
-				var hp = health != null ? health.Value.HP : 1L;
-				var maxHP = health != null ? health.Value.MaxHP : 1L;
-				var refund = (int)(sellValue * info.RefundPercent * hp / (100 * maxHP));
-
-				return "Refund: $" + refund;
-			}
-		}
+		public string TooltipText => "Refund: $" + info.Refund(self, health.Value);
 	}
 }

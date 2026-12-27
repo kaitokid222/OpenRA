@@ -43,6 +43,7 @@ namespace OpenRA
 
 		static readonly FrozenDictionary<Type, MethodInfo> CustomHashFunctions = new Dictionary<Type, MethodInfo>
 		{
+			{ typeof(long), ((Func<long, int>)HashUsingHashCode).Method },
 			{ typeof(int2), ((Func<int2, int>)HashInt2).Method },
 			{ typeof(CPos), ((Func<CPos, int>)HashCPos).Method },
 			{ typeof(CVec), ((Func<CVec, int>)HashCVec).Method },

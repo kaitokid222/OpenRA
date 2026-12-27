@@ -18,6 +18,7 @@ uniform bool EnableDepthPreview;
 uniform vec2 DepthPreviewParams;
 uniform float DepthTextureScale;
 uniform bool EnablePixelArtScaling;
+uniform bool SnapTerrainTexels;
 
 in vec4 vTexCoord;
 flat in float vTexPalette;
@@ -151,9 +152,22 @@ vec4 ColorShift(vec4 c, float p)
 	return c;
 }
 
+float spriteAlpha(vec2 coords, bool paletted)
+{
+	vec4 texel = Sample(vChannelSampler, coords);
+	return paletted ? texture(Palette, vec2(dot(texel, vChannelMask), vTexPalette)).a : texel.a;
+}
+
 void main()
 {
 	vec2 coords = vTexCoord.st;
+	// Adjacent fog diamonds share an exact edge. Interpolating their alpha
+	// independently would expose fine lines of terrain under opaque shroud.
+	if (SnapTerrainTexels)
+	{
+		vec2 extent = Size(vChannelSampler);
+		coords = (floor(coords * extent + 0.001) + 0.5) / extent;
+	}
 	bool isPaletted = (vChannelType & 0x01u) != 0u;
 	bool isColor = vChannelType == 0u;
 
@@ -213,8 +227,19 @@ void main()
 	else
 	{
 		// A negative tint alpha indicates that the tint should replace the colour instead of multiplying it
-		if (vTint.a < 0.0)
-			c = vec4(vTint.rgb, -vTint.a);
+		if (vTint.a <= -2.0)
+		{
+			// Shade the inside edge in the original sprite's depth plane, including turrets.
+			vec2 stepSize = max(fwidth(vTexCoord.st), 1.0 / Size(vChannelSampler)) * 1.5;
+			float neighbor = min(min(spriteAlpha(coords + vec2(stepSize.x, 0.0), isPaletted),
+				spriteAlpha(coords - vec2(stepSize.x, 0.0), isPaletted)),
+				min(spriteAlpha(coords + vec2(0.0, stepSize.y), isPaletted),
+				spriteAlpha(coords - vec2(0.0, stepSize.y), isPaletted)));
+			float alpha = -vTint.a - 2.0;
+			c = vec4(mix(c.rgb * alpha, c.a * vTint.rgb, 0.16 + 0.84 * (1.0 - neighbor)), c.a * alpha);
+		}
+		else if (vTint.a < 0.0)
+			c = c.a * vec4(vTint.rgb, -vTint.a);
 		else
 			c *= vTint;
 

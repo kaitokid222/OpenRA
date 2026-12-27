@@ -19,8 +19,48 @@ namespace OpenRA.Mods.Common.Pathfinder
 	{
 		const int MaxPoolSize = 4;
 		readonly Lock poolLock = new();
-		readonly Stack<CellLayer<CellInfo>> pool = new(MaxPoolSize);
+		readonly Stack<SearchLayer> pool = new(MaxPoolSize);
 		readonly Map map;
+
+		// A short search can visit just a handful of cells even on a very large map.
+		// Keep the dense lookup, but reset only cells touched by the previous search.
+		public sealed class SearchLayer
+		{
+			readonly CellLayer<CellInfo> cells;
+			readonly List<CPos> touched = [];
+			readonly int clearThreshold;
+
+			public SearchLayer(Map map)
+			{
+				cells = new CellLayer<CellInfo>(map);
+
+				// For large flood fills prefer a contiguous clear and cap the scratch list.
+				clearThreshold = Math.Max(1, cells.Size.Width * cells.Size.Height / 16);
+			}
+
+			public CellInfo this[CPos pos]
+			{
+				get => cells[pos];
+				set
+				{
+					if (touched.Count < clearThreshold && cells[pos].Status == CellStatus.Unvisited)
+						touched.Add(pos);
+
+					cells[pos] = value;
+				}
+			}
+
+			public void Clear()
+			{
+				if (touched.Count == clearThreshold)
+					cells.Clear();
+				else
+					foreach (var cell in touched)
+						cells[cell] = default;
+
+				touched.Clear();
+			}
+		}
 
 		public CellInfoLayerPool(Map map)
 		{
@@ -32,9 +72,9 @@ namespace OpenRA.Mods.Common.Pathfinder
 			return new PooledCellInfoLayer(this);
 		}
 
-		CellLayer<CellInfo> GetLayer()
+		SearchLayer GetLayer()
 		{
-			CellLayer<CellInfo> layer = null;
+			SearchLayer layer = null;
 			lock (poolLock)
 				if (pool.Count > 0)
 					layer = pool.Pop();
@@ -43,14 +83,14 @@ namespace OpenRA.Mods.Common.Pathfinder
 			// we don't need to initialize the values in the layer,
 			// we can just clear them to the defaults.
 			if (layer == null)
-				layer = new CellLayer<CellInfo>(map);
+				layer = new SearchLayer(map);
 			else
 				layer.Clear();
 
 			return layer;
 		}
 
-		void ReturnLayer(CellLayer<CellInfo> layer)
+		void ReturnLayer(SearchLayer layer)
 		{
 			lock (poolLock)
 				if (pool.Count < MaxPoolSize)
@@ -60,14 +100,14 @@ namespace OpenRA.Mods.Common.Pathfinder
 		public sealed class PooledCellInfoLayer : IDisposable
 		{
 			CellInfoLayerPool layerPool;
-			List<CellLayer<CellInfo>> layers = [];
+			List<SearchLayer> layers = [];
 
 			public PooledCellInfoLayer(CellInfoLayerPool layerPool)
 			{
 				this.layerPool = layerPool;
 			}
 
-			public CellLayer<CellInfo> GetLayer()
+			public SearchLayer GetLayer()
 			{
 				var layer = layerPool.GetLayer();
 				layers.Add(layer);

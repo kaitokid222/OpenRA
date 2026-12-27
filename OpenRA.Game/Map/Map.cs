@@ -66,6 +66,14 @@ namespace OpenRA
 		MissionSelector = 4
 	}
 
+	// Map authors can stage small auxiliary files with the same undo lifetime as YAML.
+	// An explicit null value removes a previously staged file on the next save.
+	public interface IMapEditorFiles
+	{
+		IReadOnlyDictionary<string, byte[]> Files { get; }
+		void PrepareSave(Map map);
+	}
+
 	sealed class MapField
 	{
 		enum Type { Normal, NodeList, MiniYaml }
@@ -177,6 +185,12 @@ namespace OpenRA
 			new("Sequences", nameof(SequenceDefinitions), required: false),
 			new("ModelSequences", nameof(ModelSequenceDefinitions), required: false),
 			new("Weapons", nameof(WeaponDefinitions), required: false),
+			new("Effects", nameof(EffectDefinitions), required: false),
+			new("Behaviors", nameof(BehaviorDefinitions), required: false),
+			new("Buttons", nameof(ButtonDefinitions), required: false),
+			new("Abilities", nameof(AbilityDefinitions), required: false),
+			new("CommandCards", nameof(CommandCardDefinitions), required: false),
+			new("Requirements", nameof(RequirementDefinitions), required: false),
 			new("Voices", nameof(VoiceDefinitions), required: false),
 			new("Music", nameof(MusicDefinitions), required: false),
 			new("Notifications", nameof(NotificationDefinitions), required: false),
@@ -227,9 +241,17 @@ namespace OpenRA
 		public MiniYaml SequenceDefinitions;
 		public MiniYaml ModelSequenceDefinitions;
 		public MiniYaml WeaponDefinitions;
+		public MiniYaml EffectDefinitions;
+		public MiniYaml BehaviorDefinitions;
+		public MiniYaml ButtonDefinitions;
+		public MiniYaml AbilityDefinitions;
+		public MiniYaml CommandCardDefinitions;
+		public MiniYaml RequirementDefinitions;
+		public CommandCatalogs Commands => new(ButtonDefinitions, AbilityDefinitions, CommandCardDefinitions, RequirementDefinitions);
 		public MiniYaml VoiceDefinitions;
 		public MiniYaml MusicDefinitions;
 		public MiniYaml NotificationDefinitions;
+		public IMapEditorFiles EditorFiles;
 
 		public readonly Dictionary<CPos, TerrainTile> ReplacedInvalidTerrainTiles = [];
 
@@ -372,7 +394,7 @@ namespace OpenRA
 			PostInit();
 		}
 
-		public Map(ModData modData, IReadOnlyPackage package)
+		public Map(ModData modData, IReadOnlyPackage package, bool shellmap = false)
 		{
 			this.modData = modData;
 			Package = package;
@@ -449,17 +471,18 @@ namespace OpenRA
 				Height.CellEntryChanged += UpdateProjection;
 			}
 
-			PostInit();
+			PostInit(shellmap);
 
 			Uid = ComputeUID(Package, MapFormat);
 		}
 
-		void PostInit()
+		void PostInit(bool shellmap = false)
 		{
 			try
 			{
 				Rules = Ruleset.Load(modData, this, Tileset, RuleDefinitions, WeaponDefinitions,
-					VoiceDefinitions, NotificationDefinitions, MusicDefinitions, ModelSequenceDefinitions);
+					VoiceDefinitions, NotificationDefinitions, MusicDefinitions, ModelSequenceDefinitions,
+					EffectDefinitions, BehaviorDefinitions, commands: Commands);
 			}
 			catch (Exception e)
 			{
@@ -470,7 +493,7 @@ namespace OpenRA
 				Rules = Ruleset.LoadDefaultsForTileSet(modData, Tileset);
 			}
 
-			Sequences = new SequenceSet(this, modData, Tileset, SequenceDefinitions);
+			Sequences = new SequenceSet(this, modData, Tileset, SequenceDefinitions, shellmap);
 
 			var tl = new MPos(0, 0).ToCPos(this);
 			var br = new MPos(MapSize.Width - 1, MapSize.Height - 1).ToCPos(this);
@@ -605,8 +628,10 @@ namespace OpenRA
 				{
 					// The original games treat the top of cliffs the same way as the bottom
 					// This information isn't stored in the map data, so query the offset from the tileset
+					// A ramp or cliff tile can be placed lower than its tileset offset.
 					var temp = inverse.MaxBy(uv => uv.V);
-					return (byte)(Height[temp] - Rules.TerrainInfo.GetTerrainInfo(Tiles[temp]).Height);
+					var offset = Rules.TerrainInfo.GetTerrainInfo(Tiles[temp]).Height;
+					return (byte)Math.Max(0, Height[temp] - offset);
 				}
 
 				// Try the next cell down if this is a cliff face
@@ -653,6 +678,14 @@ namespace OpenRA
 
 		public void Save(IReadWritePackage toPackage)
 		{
+			EditorFiles?.PrepareSave(this);
+			var edits = EditorFiles?.Files;
+			if (edits != null)
+				foreach (var name in edits.Keys)
+					if (!Regex.IsMatch(name, @"\A[A-Za-z0-9][A-Za-z0-9_.-]*\z") ||
+						name.ToLowerInvariant() is "map.yaml" or "map.bin" or "map.png")
+						throw new InvalidDataException($"Invalid editor attachment '{name}'.");
+
 			MapFormat = CurrentMapFormat;
 
 			var root = new List<MiniYamlNode>();
@@ -666,7 +699,8 @@ namespace OpenRA
 			// Saving to a new package: copy over all the content from the map
 			if (Package != null && toPackage != Package)
 				foreach (var file in Package.Contents)
-					toPackage.Update(file, Package.GetStream(file).ReadAllBytes());
+					if (edits == null || !edits.ContainsKey(file))
+						toPackage.Update(file, Package.GetStream(file).ReadAllBytes());
 
 			void UpdatePackage(string filename, byte[] data)
 			{
@@ -691,6 +725,15 @@ namespace OpenRA
 
 				UpdatePackage(filename, data);
 			}
+
+			if (edits != null)
+				foreach (var pair in edits.OrderBy(p => p.Key, StringComparer.Ordinal))
+				{
+					if (pair.Value != null)
+						UpdatePackage(pair.Key, pair.Value);
+					else if (toPackage.Contains(pair.Key))
+						toPackage.Delete(pair.Key);
+				}
 
 			if (!LockPreview)
 				UpdatePackage("map.png", SavePreview());
@@ -1431,7 +1474,10 @@ namespace OpenRA
 		public Stream Open(string filename)
 		{
 			// Explicit package paths never refer to a map
-			if (!filename.Contains('|') && Package.Contains(filename))
+			if (EditorFiles != null && EditorFiles.Files.TryGetValue(filename, out var contents))
+				return contents == null ? throw new FileNotFoundException(filename) : new MemoryStream(contents, false);
+
+			if (!filename.Contains('|') && Package?.Contains(filename) == true)
 				return Package.GetStream(filename);
 
 			return modData.DefaultFileSystem.Open(filename);
@@ -1448,7 +1494,13 @@ namespace OpenRA
 			// Explicit package paths never refer to a map
 			if (!filename.Contains('|'))
 			{
-				s = Package.GetStream(filename);
+				if (EditorFiles != null && EditorFiles.Files.TryGetValue(filename, out var contents))
+				{
+					s = contents == null ? null : new MemoryStream(contents, false);
+					return s != null;
+				}
+
+				s = Package?.GetStream(filename);
 				if (s != null)
 					return true;
 			}
@@ -1459,7 +1511,10 @@ namespace OpenRA
 		public bool Exists(string filename)
 		{
 			// Explicit package paths never refer to a map
-			if (!filename.Contains('|') && Package.Contains(filename))
+			if (EditorFiles != null && EditorFiles.Files.TryGetValue(filename, out var contents))
+				return contents != null;
+
+			if (!filename.Contains('|') && Package?.Contains(filename) == true)
 				return true;
 
 			return modData.DefaultFileSystem.Exists(filename);

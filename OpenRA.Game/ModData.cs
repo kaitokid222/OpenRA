@@ -91,7 +91,10 @@ namespace OpenRA
 				modules.Add(module);
 			}
 
-			FluentProvider.Initialize(Manifest, DefaultFileSystem);
+			Languages = GetOrNull<FluentTranslations>()?.Languages ?? [];
+			Language = FluentTranslationResolver.Culture(this);
+
+			FluentProvider.Initialize(this, DefaultFileSystem);
 
 			if (useLoadScreen)
 			{
@@ -166,26 +169,31 @@ namespace OpenRA
 			ChromeMetrics.Initialize(this);
 			ChromeProvider.Initialize(this);
 			Ui.Initialize(this);
-			FluentProvider.Initialize(Manifest, fileSystem);
+			FluentProvider.Initialize(this, fileSystem);
 
 			Game.Sound.Initialize(SoundLoaders, fileSystem);
 		}
 
 		public IEnumerable<string> Languages { get; }
+		public string Language { get; }
 
 		public void PrepareMap(Map map)
 		{
 			LoadScreen?.Display();
 
 			// Reinitialize all our assets
+			Progress?.Report(LoadStage.Interface);
 			InitializeLoaders(map);
 			map.Sequences.LoadSprites();
+			Progress?.Report(LoadStage.Audio);
 
 			// Load music with map assets mounted
 			using (new Support.PerfTimer("Map.Music"))
 				foreach (var entry in map.Rules.Music)
 					entry.Value.Load(map);
 		}
+
+		internal ILoadProgress Progress => IsOnMainThread ? LoadScreen as ILoadProgress : null;
 
 		public MiniYamlNode[][] GetRulesYaml()
 		{
@@ -231,6 +239,15 @@ namespace OpenRA
 				disposableModule?.Dispose();
 			}
 		}
+	}
+
+	public enum LoadStage { Catalog, Map, Interface, Decode, Pack, Audio, Terrain, Actors, Ready }
+
+	public interface ILoadProgress
+	{
+		void Begin(MapPreview map, WorldType type, Network.OrderManager orders);
+		void Report(LoadStage stage, int current = 0, int total = 0);
+		bool WaitingForPlayers { get; }
 	}
 
 	public interface ILoadScreen : IDisposable

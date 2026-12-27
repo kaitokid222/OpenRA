@@ -19,6 +19,15 @@ namespace OpenRA.Network
 	public sealed class ConnectionTarget
 	{
 		readonly DnsEndPoint[] endpoints;
+		public ResumeTicket Resume { get; }
+		public string DirectoryUrl { get; }
+
+		public ConnectionTarget(string host, int port, ResumeTicket resume, string directoryUrl = null)
+			: this(host, port)
+		{
+			Resume = resume;
+			DirectoryUrl = directoryUrl ?? resume?.DirectoryUrl;
+		}
 
 		public ConnectionTarget()
 		{

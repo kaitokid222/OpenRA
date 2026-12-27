@@ -142,7 +142,7 @@ namespace OpenRA.Mods.Common.Traits
 				return;
 
 			// Pick a free queue
-			var queue = queues.FirstOrDefault(q => !q.AllQueued().Any());
+			var queue = queues.FirstOrDefault(q => q.HasIdleProducer());
 			if (queue == null)
 				return;
 
@@ -168,7 +168,7 @@ namespace OpenRA.Mods.Common.Traits
 			ProductionQueue queue = null;
 			foreach (var pq in buildableInfo.Queue)
 			{
-				queue = queuesByCategory[pq].FirstOrDefault(q => !q.AllQueued().Any());
+				queue = queuesByCategory[pq].FirstOrDefault(q => q.HasIdleProducer(actorInfo));
 				if (queue != null)
 					break;
 			}
@@ -192,7 +192,7 @@ namespace OpenRA.Mods.Common.Traits
 			var desiredError = int.MaxValue;
 			foreach (var unit in buildableThings)
 			{
-				if (!Info.UnitsToBuild.TryGetValue(unit.Name, out var share) ||
+				if (!queue.HasIdleProducer(unit) || !Info.UnitsToBuild.TryGetValue(unit.Name, out var share) ||
 					(Info.UnitDelays != null && Info.UnitDelays.TryGetValue(unit.Name, out var delay) && delay > world.WorldTick))
 					continue;
 

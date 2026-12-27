@@ -83,7 +83,7 @@ namespace OpenRA
 		{
 			var ret = new Dictionary<string, Manifest>();
 			var candidates = GetCandidateMods(searchPaths)
-				.Concat(explicitPaths.Select(p => (Id: Path.GetFileNameWithoutExtension(p), Path: p)));
+				.Concat(explicitPaths.Select(p => (Id: new DirectoryInfo(p).Name, Path: p)));
 
 			foreach (var pair in candidates)
 			{

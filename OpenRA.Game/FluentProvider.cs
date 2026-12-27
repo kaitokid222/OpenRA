@@ -24,11 +24,13 @@ namespace OpenRA
 		static FluentBundle modFluentBundle;
 		static FluentBundle mapFluentBundle;
 
-		public static void Initialize(Manifest manifest, IReadOnlyFileSystem fileSystem)
+		public static void Initialize(ModData modData, IReadOnlyFileSystem fileSystem)
 		{
 			lock (SyncObject)
 			{
-				modFluentBundle = new FluentBundle(manifest.FluentCulture, manifest.FluentMessages, fileSystem);
+				var culture = FluentTranslationResolver.Culture(modData);
+				modFluentBundle = new FluentBundle(culture, FluentTranslationResolver.ModMessages(modData), fileSystem);
+				mapFluentBundle = null;
 				if (fileSystem is Map map && map.FluentMessageDefinitions != null)
 				{
 					var files = ImmutableArray<string>.Empty;
@@ -46,7 +48,7 @@ namespace OpenRA
 						text = builder.ToString();
 					}
 
-					mapFluentBundle = new FluentBundle(manifest.FluentCulture, files, fileSystem, text);
+					mapFluentBundle = new FluentBundle(culture, FluentTranslationResolver.MapMessages(modData, fileSystem, files), fileSystem, text);
 				}
 			}
 		}

@@ -80,6 +80,10 @@ namespace OpenRA.Platforms.Default
 
 					case SDL.SDL_EventType.SDL_WINDOWEVENT:
 					{
+						if (e.window.windowEvent is SDL.SDL_WindowEventID.SDL_WINDOWEVENT_MAXIMIZED or SDL.SDL_WindowEventID.SDL_WINDOWEVENT_MOVED
+							or SDL.SDL_WindowEventID.SDL_WINDOWEVENT_SIZE_CHANGED or SDL.SDL_WindowEventID.SDL_WINDOWEVENT_EXPOSED)
+							device.FitMaximizedWindowToWorkArea();
+
 						switch (e.window.windowEvent)
 						{
 							case SDL.SDL_WindowEventID.SDL_WINDOWEVENT_FOCUS_LOST:
@@ -92,6 +96,7 @@ namespace OpenRA.Platforms.Default
 
 							// Triggered when moving between displays with different DPI settings
 							case SDL.SDL_WindowEventID.SDL_WINDOWEVENT_SIZE_CHANGED:
+							case SDL.SDL_WindowEventID.SDL_WINDOWEVENT_MOVED:
 								device.WindowSizeChanged();
 								break;
 
@@ -105,6 +110,7 @@ namespace OpenRA.Platforms.Default
 							case SDL.SDL_WindowEventID.SDL_WINDOWEVENT_MAXIMIZED:
 							case SDL.SDL_WindowEventID.SDL_WINDOWEVENT_RESTORED:
 								device.IsSuspended = false;
+								device.WindowSizeChanged();
 								break;
 						}
 

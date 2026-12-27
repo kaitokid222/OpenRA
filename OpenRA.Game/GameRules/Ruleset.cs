@@ -20,8 +20,31 @@ using OpenRA.Traits;
 
 namespace OpenRA
 {
+	public sealed record CommandCatalogs(MiniYaml Buttons, MiniYaml Abilities, MiniYaml CommandCards, MiniYaml Requirements)
+	{
+		public bool IsEmpty => Buttons == null && Abilities == null && CommandCards == null && Requirements == null;
+	}
+
+	// Optional mod-owned catalogs. Compile once per isolated set of game rules
+	// before IRulesetLoaded captures references. No simulation state lives here.
+	public interface IRulesetCatalogLoader : IGlobalModData
+	{
+		IRulesetCatalog Load(ModData mod, IReadOnlyFileSystem files, MiniYaml weapons, MiniYaml effects, MiniYaml behaviors, CommandCatalogs commands = null);
+	}
+
+	public interface IRulesetCatalog
+	{
+		IReadOnlyDictionary<string, WeaponInfo> Weapons { get; }
+		IEnumerable<string> FluentKeys { get; }
+		bool GrantsCondition(string name);
+		bool ConsumesCondition(string name);
+		IEnumerable<TraitInfo> PrepareActor(ActorInfo actor);
+		void Validate(Ruleset rules);
+	}
+
 	public class Ruleset
 	{
+		public readonly IRulesetCatalog Catalog;
 		public readonly ActorInfoDictionary Actors;
 		public readonly IReadOnlyDictionary<string, WeaponInfo> Weapons;
 		public readonly IReadOnlyDictionary<string, SoundInfo> Voices;
@@ -30,6 +53,21 @@ namespace OpenRA
 		public readonly ITerrainInfo TerrainInfo;
 		public readonly IReadOnlyDictionary<string, MiniYamlNode> ModelSequences;
 
+		// A catalog, its bound weapon callbacks and the actor types referenced by
+		// spawn/morph effects form one graph. Changing only the tileset never
+		// invokes RulesetLoaded a second time on those shared objects.
+		Ruleset(Ruleset bound, ITerrainInfo terrain)
+		{
+			Catalog = bound.Catalog;
+			Actors = bound.Actors;
+			Weapons = bound.Weapons;
+			Voices = bound.Voices;
+			Notifications = bound.Notifications;
+			Music = bound.Music;
+			ModelSequences = bound.ModelSequences;
+			TerrainInfo = terrain;
+		}
+
 		public Ruleset(
 			IReadOnlyDictionary<string, ActorInfo> actors,
 			IReadOnlyDictionary<string, WeaponInfo> weapons,
@@ -37,8 +75,10 @@ namespace OpenRA
 			IReadOnlyDictionary<string, SoundInfo> notifications,
 			IReadOnlyDictionary<string, MusicInfo> music,
 			ITerrainInfo terrainInfo,
-			IReadOnlyDictionary<string, MiniYamlNode> modelSequences)
+			IReadOnlyDictionary<string, MiniYamlNode> modelSequences,
+			IRulesetCatalog catalog = null)
 		{
+			Catalog = catalog;
 			Actors = new ActorInfoDictionary(actors);
 			Weapons = weapons;
 			Voices = voices;
@@ -46,6 +86,7 @@ namespace OpenRA
 			Music = music;
 			TerrainInfo = terrainInfo;
 			ModelSequences = modelSequences;
+			Catalog?.Validate(this);
 
 			foreach (var a in Actors.Values)
 			{
@@ -115,6 +156,21 @@ namespace OpenRA
 			return yamlNodes.ToDictionaryWithConflictLog(k => k.Key.ToLowerInvariant(), makeObject, "LoadFromManifest<" + name + ">");
 		}
 
+		static IRulesetCatalog LoadCatalog(ModData modData, IReadOnlyFileSystem files, MiniYaml weapons,
+			MiniYaml effects, MiniYaml behaviors, CommandCatalogs commands = null)
+		{
+			if (modData.GetOrNull<IRulesetCatalogLoader>() is { } loader)
+				return loader.Load(modData, files, weapons, effects, behaviors, commands);
+
+			if (commands?.IsEmpty == false || AnyCustomYaml(effects) || AnyCustomYaml(behaviors))
+				throw new YamlException("This mod does not support custom catalogs.");
+
+			return null;
+		}
+
+		static ActorInfo LoadActor(ModData modData, MiniYamlNode node, IRulesetCatalog catalog) =>
+			new(modData.ObjectCreator, node.Key.ToLowerInvariant(), node.Value, catalog);
+
 		public static Ruleset LoadDefaults(ModData modData)
 		{
 			var m = modData.Manifest;
@@ -123,11 +179,12 @@ namespace OpenRA
 			Ruleset ruleset = null;
 			void LoadRuleset()
 			{
+				var catalog = LoadCatalog(modData, fs, null, null, null);
 				var actors = MergeOrDefault("Manifest,Rules", fs, m.Rules, null, null,
-					k => new ActorInfo(modData.ObjectCreator, k.Key.ToLowerInvariant(), k.Value),
+					k => LoadActor(modData, k, catalog),
 					filterNode: n => n.Key.StartsWith(ActorInfo.AbstractActorPrefix));
 
-				var weapons = MergeOrDefault("Manifest,Weapons", fs, m.Weapons, null, null,
+				var weapons = catalog?.Weapons ?? MergeOrDefault("Manifest,Weapons", fs, m.Weapons, null, null,
 					k => new WeaponInfo(k.Value));
 
 				var voices = MergeOrDefault("Manifest,Voices", fs, m.Voices, null, null,
@@ -143,7 +200,7 @@ namespace OpenRA
 					k => k);
 
 				// The default ruleset does not include a preferred tileset
-				ruleset = new Ruleset(actors, weapons, voices, notifications, music, null, modelSequences);
+				ruleset = new Ruleset(actors, weapons, voices, notifications, music, null, modelSequences, catalog);
 			}
 
 			if (modData.IsOnMainThread)
@@ -168,12 +225,14 @@ namespace OpenRA
 			var dr = modData.DefaultRules;
 			var terrainInfo = modData.DefaultTerrainInfo[tileSet];
 
-			return new Ruleset(dr.Actors, dr.Weapons, dr.Voices, dr.Notifications, dr.Music, terrainInfo, dr.ModelSequences);
+			return dr.Catalog != null ? new Ruleset(dr, terrainInfo) :
+				new Ruleset(dr.Actors, dr.Weapons, dr.Voices, dr.Notifications, dr.Music, terrainInfo, dr.ModelSequences, dr.Catalog);
 		}
 
 		public static Ruleset Load(ModData modData, IReadOnlyFileSystem fileSystem, string tileSet,
 			MiniYaml mapRules, MiniYaml mapWeapons, MiniYaml mapVoices, MiniYaml mapNotifications,
-			MiniYaml mapMusic, MiniYaml mapModelSequences)
+			MiniYaml mapMusic, MiniYaml mapModelSequences, MiniYaml mapEffects = null, MiniYaml mapBehaviors = null,
+			IEnumerable<string> ruleSources = null, IRulesetCatalogLoader catalogSources = null, CommandCatalogs commands = null)
 		{
 			var m = modData.Manifest;
 			var dr = modData.DefaultRules;
@@ -181,11 +240,24 @@ namespace OpenRA
 			Ruleset ruleset = null;
 			void LoadRuleset()
 			{
-				var actors = MergeOrDefault("Rules", fileSystem, m.Rules, mapRules, dr.Actors,
-					k => new ActorInfo(modData.ObjectCreator, k.Key.ToLowerInvariant(), k.Value),
+				// References run in both directions. An indirect effect may need
+				// an actor binding, and a rules-only change may replace a spawn target.
+				var localCatalog = commands?.IsEmpty == false || mapWeapons != null || mapEffects != null || mapBehaviors != null || catalogSources != null ||
+					(dr.Catalog != null && (mapRules != null || ruleSources != null || mapVoices != null || mapNotifications != null ||
+						mapMusic != null || mapModelSequences != null));
+				if (!localCatalog && dr.Catalog != null)
+				{
+					ruleset = new Ruleset(dr, modData.DefaultTerrainInfo[tileSet]);
+					return;
+				}
+
+				var catalog = catalogSources != null ? catalogSources.Load(modData, fileSystem, mapWeapons, mapEffects, mapBehaviors, commands) :
+					localCatalog ? LoadCatalog(modData, fileSystem, mapWeapons, mapEffects, mapBehaviors, commands) : dr.Catalog;
+				var actors = MergeOrDefault("Rules", fileSystem, ruleSources ?? m.Rules, mapRules, localCatalog || ruleSources != null ? null : dr.Actors,
+					k => LoadActor(modData, k, catalog),
 					filterNode: n => n.Key.StartsWith(ActorInfo.AbstractActorPrefix));
 
-				var weapons = MergeOrDefault("Weapons", fileSystem, m.Weapons, mapWeapons, dr.Weapons,
+				var weapons = catalog?.Weapons ?? MergeOrDefault("Weapons", fileSystem, m.Weapons, mapWeapons, dr.Weapons,
 					k => new WeaponInfo(k.Value));
 
 				var voices = MergeOrDefault("Voices", fileSystem, m.Voices, mapVoices, dr.Voices,
@@ -205,7 +277,7 @@ namespace OpenRA
 					modelSequences = MergeOrDefault("ModelSequences", fileSystem, m.ModelSequences, mapModelSequences, dr.ModelSequences,
 						k => k);
 
-				ruleset = new Ruleset(actors, weapons, voices, notifications, music, terrainInfo, modelSequences);
+				ruleset = new Ruleset(actors, weapons, voices, notifications, music, terrainInfo, modelSequences, catalog);
 			}
 
 			if (modData.IsOnMainThread)
@@ -254,8 +326,12 @@ namespace OpenRA
 		}
 
 		public static bool DefinesUnsafeCustomRules(ModData modData, IReadOnlyFileSystem fileSystem,
-			MiniYaml mapRules, MiniYaml mapWeapons, MiniYaml mapVoices, MiniYaml mapNotifications, MiniYaml mapSequences)
+			MiniYaml mapRules, MiniYaml mapWeapons, MiniYaml mapVoices, MiniYaml mapNotifications, MiniYaml mapSequences,
+			MiniYaml mapEffects = null, MiniYaml mapBehaviors = null, CommandCatalogs commands = null)
 		{
+			if (commands?.IsEmpty == false || AnyCustomYaml(mapEffects) || AnyCustomYaml(mapBehaviors))
+				return true;
+
 			// Maps that define any weapon, voice, notification, or sequence overrides are always flagged
 			if (AnyCustomYaml(mapWeapons) || AnyCustomYaml(mapVoices) || AnyCustomYaml(mapNotifications) || AnyCustomYaml(mapSequences))
 				return true;

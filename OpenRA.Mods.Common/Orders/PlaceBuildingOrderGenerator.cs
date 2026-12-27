@@ -195,8 +195,9 @@ namespace OpenRA.Mods.Common.Orders
 					if (!world.CanPlaceBuilding(topLeft, ai, bi, null)
 						|| !bi.IsCloseEnoughToBase(world, owner, ai, topLeft))
 					{
-						foreach (var order in ClearBlockersOrders(topLeft))
-							yield return order;
+						if (bi is not IPartialBuildingFootprintInfo)
+							foreach (var order in ClearBlockersOrders(topLeft))
+								yield return order;
 
 						Game.Sound.PlayNotification(world.Map.Rules, owner, "Speech", notification, owner.Faction.InternalName);
 						TextNotificationsManager.AddTransientLine(owner, placeBuildingInfo.CannotPlaceTextNotification);
@@ -273,23 +274,11 @@ namespace OpenRA.Mods.Common.Orders
 
 				if (!Game.GetModifierKeys().HasModifier(Modifiers.Shift))
 				{
-					var segmentInfo = actorInfo;
-					var segmentBuildingInfo = buildingInfo;
-					if (!string.IsNullOrEmpty(lineBuildInfo.SegmentType))
-					{
-						segmentInfo = world.Map.Rules.Actors[lineBuildInfo.SegmentType];
-						segmentBuildingInfo = segmentInfo.TraitInfo<BuildingInfo>();
-					}
-
 					foreach (var t in BuildingUtils.GetLineBuildCells(world, topLeft, actorInfo, buildingInfo, owner))
-					{
-						var lineBuildable = world.IsCellBuildable(t.Cell, segmentInfo, segmentBuildingInfo);
-						var lineCloseEnough = segmentBuildingInfo.IsCloseEnoughToBase(world, world.LocalPlayer, segmentInfo, t.Cell);
-						footprint.Add(t.Cell, MakeCellType(lineBuildable && lineCloseEnough, true));
-					}
+						footprint.Add(t.Cell, MakeCellType(true, true));
 				}
 
-				var buildable = world.IsCellBuildable(topLeft, actorInfo, buildingInfo);
+				var buildable = world.CanPlaceBuilding(topLeft, actorInfo, buildingInfo, null);
 				var closeEnough = buildingInfo.IsCloseEnoughToBase(world, world.LocalPlayer, actorInfo, topLeft);
 				footprint[topLeft] = MakeCellType(buildable && closeEnough);
 			}
@@ -297,7 +286,9 @@ namespace OpenRA.Mods.Common.Orders
 			{
 				var isCloseEnough = buildingInfo.IsCloseEnoughToBase(world, world.LocalPlayer, actorInfo, topLeft);
 				foreach (var t in buildingInfo.Tiles(topLeft))
-					footprint.Add(t, MakeCellType(isCloseEnough && world.IsCellBuildable(t, actorInfo, buildingInfo)));
+					footprint.Add(
+						t,
+						MakeCellType(isCloseEnough && world.IsCellBuildable(t, actorInfo, buildingInfo)));
 			}
 
 			return preview?.Render(wr, topLeft, footprint) ?? [];

@@ -28,8 +28,8 @@ using OpenRA.Widgets;
 
 namespace OpenRA
 {
-	[IncludeStaticFluentReferences(typeof(Server.Server), typeof(Player), typeof(UnitOrders), typeof(OrderManager))]
-	public static class Game
+	[IncludeStaticFluentReferences(typeof(Server.Server), typeof(Player), typeof(UnitOrders), typeof(OrderManager), typeof(RecoveryMessages))]
+	public static partial class Game
 	{
 		[FluentReference("filename")]
 		const string SavedScreenshot = "notification-saved-screenshot";
@@ -190,16 +190,20 @@ namespace OpenRA
 			if (preview.Status != MapStatus.Available)
 				throw new InvalidDataException($"Invalid map uid: {uid}");
 
-			StartGame(preview.ToMap(), type);
+			StartGame(preview.ToMap(type == WorldType.Shellmap), type);
 		}
 
 		internal static void StartGame(Map map, WorldType type)
 		{
+			if (type == WorldType.Regular)
+				MapTransfer.Start(ModData.MapCache, map.Uid, OrderManager.LobbyInfo.GlobalSettings);
+
 			// Dispose of the old world before creating a new one.
 			worldRenderer?.Dispose();
 
-			Cursor.SetCursor(null);
+			Cursor?.SetCursor(null);
 			BeforeGameStart();
+			ModData.Progress?.Begin(ModData.MapCache[map.Uid], type, OrderManager);
 
 			using (new PerfTimer("NewWorld"))
 			{
@@ -216,17 +220,19 @@ namespace OpenRA
 				if (map.Grid.EnableDepthBuffer)
 					margin = map.Rules.TerrainInfo.TileSize.Height * map.Grid.MaximumTerrainHeight;
 
-				Renderer.SetDepthMargin(margin);
+				Renderer.SetDepthMargin(margin, map.Grid.HighResolutionWorld);
 				OrderManager.World = new World(map, ModData, OrderManager, type);
 			}
 
 			OrderManager.World.GameOver += FinishBenchmark;
 
+			ModData.Progress?.Report(LoadStage.Terrain);
 			worldRenderer = new WorldRenderer(ModData, OrderManager.World);
 
 			// Proactively collect memory during loading to reduce peak memory.
 			GC.Collect();
 
+			ModData.Progress?.Report(LoadStage.Actors);
 			using (new PerfTimer("LoadComplete"))
 				OrderManager.World.LoadComplete(worldRenderer);
 
@@ -234,14 +240,17 @@ namespace OpenRA
 			GC.Collect();
 
 			if (OrderManager.GameStarted)
+			{
+				ModData.Progress?.Report(LoadStage.Ready);
 				return;
+			}
 
 			Ui.MouseFocusWidget = null;
 			Ui.KeyboardFocusWidget = null;
 
 			OrderManager.StartGame();
 			worldRenderer.RefreshPalette();
-			Cursor.SetCursor(ChromeMetrics.Get<string>("DefaultCursor"));
+			Cursor?.SetCursor(ChromeMetrics.Get<string>("DefaultCursor"));
 
 			// Now loading is completed, now is the ideal time to run a GC and compact the LOH.
 			// - All the temporary garbage created during loading can be collected.
@@ -257,6 +266,7 @@ namespace OpenRA
 			// e.g. audio notifications that the game is starting.
 			OrderManager.World.PostLoadComplete(worldRenderer);
 
+			ModData.Progress?.Report(LoadStage.Ready);
 			AfterGameStart();
 		}
 
@@ -294,10 +304,10 @@ namespace OpenRA
 			if (replay != null)
 				JoinReplay(replayName);
 			else
-				CreateAndStartLocalServer(lobbyInfo.GlobalSettings.Map, orders);
+				CreateAndStartLocalServer(lobbyInfo.GlobalSettings.Map, orders, lobbyInfo.GlobalSettings.CampaignMission);
 		}
 
-		public static void CreateAndStartLocalServer(string mapUID, IEnumerable<Order> setupOrders)
+		public static void CreateAndStartLocalServer(string mapUID, IEnumerable<Order> setupOrders, string campaignMission = null)
 		{
 			OrderManager om = null;
 
@@ -310,7 +320,7 @@ namespace OpenRA
 
 			LobbyInfoChanged += LobbyReady;
 
-			om = JoinServer(CreateLocalServer(mapUID), "");
+			om = JoinServer(CreateLocalServer(mapUID, campaignMission: campaignMission), "");
 		}
 
 		public static bool IsHost
@@ -329,6 +339,12 @@ namespace OpenRA
 
 		public static void InitializeSettings(Arguments args)
 		{
+			if (EngineVersion == null)
+			{
+				var versionFile = Path.Combine(Platform.EngineDir, "VERSION");
+				EngineVersion = File.Exists(versionFile) ? File.ReadAllText(versionFile).Trim() : "Unknown";
+			}
+
 			Settings = new Settings(Path.Combine(Platform.SupportDir, "settings.yaml"), args);
 		}
 
@@ -373,10 +389,11 @@ namespace OpenRA
 			if (modID != null && (File.Exists(modID) || Directory.Exists(modID)))
 			{
 				explicitModPaths = [modID];
-				modID = Path.GetFileNameWithoutExtension(modID);
+				modID = new DirectoryInfo(modID).Name;
 			}
 
 			InitializeSettings(args);
+			DisplaySettingsTransaction.RecoverAtStartup(Settings);
 
 			Log.AddChannel("perf", "perf.log");
 			Log.AddChannel("debug", "debug.log");
@@ -508,6 +525,7 @@ namespace OpenRA
 
 			ModData.InitializeLoaders(ModData.DefaultFileSystem);
 			Renderer.InitializeFonts(ModData);
+			ModData.Progress?.Report(LoadStage.Catalog);
 
 			using (new PerfTimer("LoadMaps"))
 				ModData.MapCache.LoadMaps(ModData);
@@ -556,10 +574,22 @@ namespace OpenRA
 		static string ChooseShellmap()
 		{
 			var shellmaps = ModData.MapCache
-				.Where(m => m.Status == MapStatus.Available && m.Visibility.HasFlag(MapVisibility.Shellmap))
-				.Select(m => m.Uid);
+				.Where(m => m.Status == MapStatus.Available && m.Visibility.HasFlag(MapVisibility.Shellmap));
+#if IRONPOINTX
+			var content = IronPointX.Core.Content.ContentSession.Active;
+			if (content?.HasStartMap == true)
+			{
+				var match = shellmaps.FirstOrDefault(m => Path.GetFileName(m.Path) == content.StartMap) ??
+					shellmaps.FirstOrDefault(m => File.Exists(Path.Combine(m.Path, IronPointX.Core.Content.PackageMount.LockFile)) &&
+						IronPointX.Core.Content.PackageMount.ReadLock(m.Path).Map.Id == content.StartMap);
+				if (match == null)
+					throw new InvalidDataException($"Missing menu map {content.StartMap} for {content.Mount.Base}.");
 
-			var shellmap = shellmaps.RandomOrDefault(CosmeticRandom);
+				return match.Uid;
+			}
+#endif
+
+			var shellmap = shellmaps.Select(m => m.Uid).RandomOrDefault(CosmeticRandom);
 			if (shellmap == null)
 				throw new InvalidDataException("No valid shellmaps available");
 
@@ -655,14 +685,24 @@ namespace OpenRA
 						return;
 					}
 
+					if (orderManager.Rebuilding && orderManager.Connection is NetworkConnection recovering)
+					{
+						recovering.Recovery?.Pump();
+						return;
+					}
+
+					var start = System.Diagnostics.Stopwatch.GetTimestamp();
 					if (orderManager.TryTick())
 					{
 						Sync.RunUnsynced(world, () => world.OrderGenerator.Tick(world));
 
 						world.Tick();
+						orderManager.RecoveryStats?.Tick(orderManager, start, true);
 
 						PerfHistory.Tick(!world.Paused);
 					}
+					else
+						orderManager.RecoveryStats?.Tick(orderManager, start, false);
 
 					// Wait until we have done our first world Tick before TickRendering
 					if (orderManager.LocalFrameNumber > 0)
@@ -700,6 +740,15 @@ namespace OpenRA
 
 		static void RenderTick()
 		{
+			// Keep processing network orders and the normal tick loop while the
+			// first frame is pending. Never add a second simulation barrier.
+			if (OrderManager?.LocalFrameNumber == 0 && ModData?.Progress?.WaitingForPlayers == true)
+			{
+				ModData.LoadScreen.Display();
+				return;
+			}
+
+			var start = System.Diagnostics.Stopwatch.GetTimestamp();
 			using (new PerfSample("render"))
 			{
 				++RenderFrame;
@@ -710,7 +759,7 @@ namespace OpenRA
 					worldRenderer?.BeginFrame();
 
 					// World rendering is disabled while the loading screen is displayed
-					if (worldRenderer != null && !worldRenderer.World.IsLoadingGameSave)
+					if (worldRenderer != null && !worldRenderer.World.IsLoadingGameSave && !worldRenderer.World.OrderManager.Rebuilding)
 					{
 						worldRenderer.Viewport.Tick();
 						worldRenderer.PrepareRenderables();
@@ -723,7 +772,7 @@ namespace OpenRA
 				// worldRenderer is null during the initial install/download screen
 				// World rendering is disabled while the loading screen is displayed
 				// Use worldRenderer.World instead of OrderManager.World to avoid a rendering mismatch while processing orders
-				if (worldRenderer != null && !worldRenderer.World.IsLoadingGameSave)
+				if (worldRenderer != null && !worldRenderer.World.IsLoadingGameSave && !worldRenderer.World.OrderManager.Rebuilding)
 				{
 					Renderer.BeginWorld(worldRenderer.Viewport.CenterLocation, worldRenderer.Viewport.ViewportSize);
 					Sound.SetListenerPosition(worldRenderer.Viewport.CenterPosition);
@@ -735,7 +784,7 @@ namespace OpenRA
 				{
 					Renderer.BeginUI();
 
-					if (worldRenderer != null && !worldRenderer.World.IsLoadingGameSave)
+					if (worldRenderer != null && !worldRenderer.World.IsLoadingGameSave && !worldRenderer.World.OrderManager.Rebuilding)
 						worldRenderer.DrawAnnotations();
 
 					Ui.Draw();
@@ -759,6 +808,7 @@ namespace OpenRA
 				}
 			}
 
+			OrderManager?.RecoveryStats?.Rendered(start);
 			var isActive = !(worldRenderer?.World.Paused ?? true);
 			PerfHistory.Items["render"].Tick(isActive);
 			PerfHistory.Items["batches"].Tick(isActive);
@@ -831,7 +881,7 @@ namespace OpenRA
 				}
 
 				// Tick as fast as possible while restoring game saves, capping rendering at 5 FPS
-				if (OrderManager.World != null && OrderManager.World.IsLoadingGameSave)
+				if (OrderManager.World != null && (OrderManager.World.IsLoadingGameSave || OrderManager.Rebuilding))
 				{
 					logicInterval = 1;
 					renderInterval = 200;
@@ -855,9 +905,11 @@ namespace OpenRA
 
 						LogicTick();
 
-						// Force at least one render per tick during regular gameplay
-						if (OrderManager.World != null && !OrderManager.World.IsLoadingGameSave && !OrderManager.World.IsReplay)
-							renderBeforeNextTick = true;
+						// A hidden or minimized window only pumps input. Waiting for
+						// its next render deadline can stall simulation at the FPS cap
+						// and spin on an already-due logic tick in the meantime.
+						if (OrderManager.World != null && !OrderManager.World.IsLoadingGameSave && !OrderManager.World.IsReplay && !OrderManager.Rebuilding)
+							renderBeforeNextTick = !Renderer.WindowIsSuspended;
 					}
 
 					var haveSomeTimeUntilNextLogic = now < nextLogic;
@@ -962,7 +1014,7 @@ namespace OpenRA
 			return server.GetEndpointForLocalConnection();
 		}
 
-		public static ConnectionTarget CreateLocalServer(string map, bool isSkirmish = false)
+		public static ConnectionTarget CreateLocalServer(string map, bool isSkirmish = false, string campaignMission = null)
 		{
 			var settings = new ServerSettings()
 			{
@@ -979,7 +1031,7 @@ namespace OpenRA
 			{
 				new(IPAddress.Loopback, 0)
 			};
-			server = new Server.Server(endpoints, settings, ModData, isSkirmish ? ServerType.Skirmish : ServerType.Local);
+			server = new Server.Server(endpoints, settings, ModData, isSkirmish ? ServerType.Skirmish : ServerType.Local, campaignMission);
 
 			return server.GetEndpointForLocalConnection();
 		}

@@ -280,6 +280,8 @@ namespace OpenRA.Mods.Common.Traits
 			return Queue.Count > 0 && Queue[0] == item;
 		}
 
+		public virtual bool HasIdleProducer(ActorInfo unit = null) { return !AllQueued().Any(); }
+
 		public virtual bool IsInQueue(ActorInfo actor)
 		{
 			return Queue.Any(i => i.Item == actor.Name);
@@ -494,10 +496,10 @@ namespace OpenRA.Mods.Common.Traits
 							return;
 
 						var notified = false;
-						BeginProduction(new ProductionItem(this, order.TargetString, cost, playerPower, () => self.World.AddFrameEndTask(_ =>
+						BeginProduction(new ProductionItem(this, order.TargetString, cost, playerPower, item => self.World.AddFrameEndTask(_ =>
 						{
 							// Make sure the item hasn't been invalidated between the ProductionItem ticking and this FrameEndTask running
-							if (!Queue.Any(i => i.Done && i.Item == unit.Name))
+							if (!item.Done || !Queue.Contains(item))
 							{
 								notified = false;
 								return;
@@ -512,7 +514,7 @@ namespace OpenRA.Mods.Common.Traits
 							}
 							else if (!isBuilding)
 							{
-								if (BuildUnit(unit))
+								if (BuildUnit(unit, item))
 								{
 									Game.Sound.PlayNotification(rules, self.Owner, "Speech", Info.ReadyAudio, self.Owner.Faction.InternalName);
 									TextNotificationsManager.AddTransientLine(self.Owner, Info.ReadyTextNotification);
@@ -589,7 +591,7 @@ namespace OpenRA.Mods.Common.Traits
 				{
 					item.Infinite = false;
 					for (var i = 1; i < Info.InfiniteBuildLimit; i++)
-						Queue.Add(new ProductionItem(this, item.Item, item.TotalCost, playerPower, item.OnComplete));
+						Queue.Add(item.Repeat());
 				}
 				else
 				{
@@ -615,7 +617,7 @@ namespace OpenRA.Mods.Common.Traits
 			Queue.Remove(item);
 
 			if (item.Infinite)
-				Queue.Add(new ProductionItem(this, item.Item, item.TotalCost, playerPower, item.OnComplete) { Infinite = true });
+				Queue.Add(item.Repeat(infinite: true));
 		}
 
 		protected virtual void BeginProduction(ProductionItem item, bool hasPriority)
@@ -676,6 +678,10 @@ namespace OpenRA.Mods.Common.Traits
 				.FirstOrDefault();
 			return new TraitPair<Production>(Actor, trait);
 		}
+
+		public virtual TraitPair<Production> ProducerForItem(ProductionItem item) { return MostLikelyProducer(); }
+
+		protected virtual bool BuildUnit(ActorInfo unit, ProductionItem item) { return BuildUnit(unit); }
 
 		// Builds a unit from the actor that holds this queue (1 queue per building)
 		// Returns false if the unit can't be built
@@ -739,20 +745,30 @@ namespace OpenRA.Mods.Common.Traits
 		readonly ActorInfo ai;
 		readonly BuildableInfo bi;
 		readonly PowerManager pm;
+		readonly Action<ProductionItem> completeItem;
 
 		public ProductionItem(ProductionQueue queue, string item, int cost, PowerManager pm, Action onComplete)
+			: this(queue, item, cost, pm, _ => onComplete?.Invoke()) { }
+
+		internal ProductionItem(ProductionQueue queue, string item, int cost, PowerManager pm, Action<ProductionItem> onComplete)
 		{
 			Item = item;
 			RemainingTime = TotalTime = 1;
 			RemainingCost = TotalCost = cost;
 			ResourcesPaid = 0;
-			OnComplete = onComplete;
+			completeItem = onComplete;
+			OnComplete = () => completeItem(this);
 			Queue = queue;
 			this.pm = pm;
 			ai = Queue.Actor.World.Map.Rules.Actors[Item];
 			bi = ai.TraitInfo<BuildableInfo>();
 			BuildPaletteOrder = bi.BuildPaletteOrder;
 			Infinite = false;
+		}
+
+		internal ProductionItem Repeat(bool infinite = false)
+		{
+			return new ProductionItem(Queue, Item, TotalCost, pm, completeItem) { Infinite = infinite };
 		}
 
 		public void Tick(PlayerResources pr)

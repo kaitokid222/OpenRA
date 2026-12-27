@@ -40,6 +40,7 @@ namespace OpenRA.Platforms.Default
 		// Delegates that perform actions on the real device.
 		Func<object> doClear;
 		Action doClearDepthBuffer;
+		Action<object> doSilhouettePass;
 		Action doDisableDepthBuffer;
 		Action doEnableDepthBuffer;
 		Action doDisableScissor;
@@ -90,6 +91,11 @@ namespace OpenRA.Platforms.Default
 					doEnableDepthBuffer = context.EnableDepthBuffer;
 					doDisableScissor = context.DisableScissor;
 					doPresent = context.Present;
+					doSilhouettePass = args =>
+					{
+						var (pass, reference) = ((SilhouettePass, byte))args;
+						context.SetSilhouettePass(pass, reference);
+					};
 					getGLVersion = () => context.GLVersion;
 					getCreateTexture = () => new ThreadedTexture(this, (ITextureInternal)context.CreateTexture());
 					getCreateFrameBuffer =
@@ -417,6 +423,11 @@ namespace OpenRA.Platforms.Default
 			// This ensures all previous messages have been processed before we return.
 			// This prevents us from queuing up work faster than it can be processed if rendering is behind.
 			Send(doClear);
+		}
+
+		public void SetSilhouettePass(SilhouettePass pass, byte reference)
+		{
+			Post(doSilhouettePass, (pass, reference));
 		}
 
 		public void ClearDepthBuffer()

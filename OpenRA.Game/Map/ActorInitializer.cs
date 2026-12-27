@@ -138,6 +138,12 @@ namespace OpenRA
 
 	public interface ISingleInstanceInit { }
 
+	// Map-authored variants can change immutable geometry without changing actor type identity.
+	public interface IActorInfoVariantInit
+	{
+		ActorInfo Resolve(ActorInfo original);
+	}
+
 	public abstract class ValueActorInit<T> : ActorInit
 	{
 		readonly T value;

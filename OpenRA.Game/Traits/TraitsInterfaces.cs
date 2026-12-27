@@ -53,6 +53,8 @@ namespace OpenRA.Traits
 	public interface IHealth
 	{
 		DamageState DamageState { get; }
+		long MilliHP { get; }
+		long MaxMilliHP { get; }
 		int HP { get; }
 		int MaxHP { get; }
 		int DisplayHP { get; }
@@ -90,24 +92,43 @@ namespace OpenRA.Traits
 
 	public class Damage
 	{
+		// Rules and public whole-point APIs use HP. Combat math uses integer thousandths.
+		public const int Scale = 1000;
+		public const int MinimumHit = Scale / 2;
+		public readonly long MilliValue;
+		public readonly int Minimum;
 		public readonly int Value;
 		public readonly BitSet<DamageType> DamageTypes;
 
-		public Damage(int damage, BitSet<DamageType> damageTypes)
+		public static int Visible(long value)
 		{
-			Value = damage;
-			DamageTypes = damageTypes;
+			var rounded = value / Scale + Math.Sign(value % Scale);
+			return (int)Math.Clamp(rounded, int.MinValue, int.MaxValue);
 		}
 
+		public static Damage FromMilli(long milliValue, BitSet<DamageType> types = default, int minimum = 0) =>
+			new(milliValue, types, minimum);
+
 		public Damage(int damage)
+			: this(damage, default) { }
+
+		public Damage(int damage, BitSet<DamageType> damageTypes)
+			: this((long)damage * Scale, damageTypes, 0) { }
+
+		Damage(long milliValue, BitSet<DamageType> types, int minimum)
 		{
-			Value = damage;
-			DamageTypes = default;
+			MilliValue = milliValue;
+			Value = Visible(milliValue);
+			DamageTypes = types;
+			Minimum = minimum;
 		}
 	}
 
 	[RequireExplicitImplementation]
 	public interface ITick { void Tick(Actor self); }
+
+	// The stasis clock itself must keep ticking while the actor's activities and other traits are suspended.
+	public interface IActorStasis { bool Frozen { get; } }
 	[RequireExplicitImplementation]
 	public interface ITickRender { void TickRender(WorldRenderer wr, Actor self); }
 	public interface IRender
@@ -118,7 +139,11 @@ namespace OpenRA.Traits
 
 	public interface IMouseBounds { Polygon MouseoverBounds(Actor self, WorldRenderer wr); }
 	public interface IMouseBoundsInfo : ITraitInfoInterface { }
-	public interface IAutoMouseBounds { Rectangle AutoMouseoverBounds(Actor self, WorldRenderer wr); }
+	public interface IAutoMouseBounds
+	{
+		int AutoBoundsPriority => 0;
+		Rectangle AutoMouseoverBounds(Actor self, WorldRenderer wr);
+	}
 
 	public interface IIssueOrder
 	{
@@ -261,6 +286,10 @@ namespace OpenRA.Traits
 		void UpdateOccupiedCells(IOccupySpace ios);
 		event Action<CPos> CellUpdated;
 	}
+
+	// Connected pieces of a structure share a silhouette. Drawing each hidden
+	// piece separately would reveal internal faces at their junctions.
+	public interface ISuppressActorSilhouetteInfo : ITraitInfoInterface { }
 
 	[RequireExplicitImplementation]
 	public interface IRenderModifier
@@ -409,6 +438,11 @@ namespace OpenRA.Traits
 	{
 		string Type { get; }
 		string Name { get; }
+		string[] Factions => [];
+		string Difficulty => "Normal";
+		int DecisionInterval => 150;
+		int Order => 0;
+		bool Default => false;
 	}
 
 	public interface IBot

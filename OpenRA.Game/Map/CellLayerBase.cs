@@ -22,6 +22,7 @@ namespace OpenRA
 		public readonly MapGridType GridType;
 
 		protected readonly T[] Entries;
+		internal ReadOnlySpan<T> RecoveryValues => Entries;
 		protected readonly Rectangle Bounds;
 
 		protected CellLayerBase(Map map)

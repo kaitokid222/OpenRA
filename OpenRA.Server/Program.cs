@@ -16,6 +16,9 @@ using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Threading;
+#if IRONPOINTX
+using IronPointX.Core.Content;
+#endif
 using OpenRA.Network;
 
 namespace OpenRA.Server
@@ -46,6 +49,12 @@ namespace OpenRA.Server
 		static void Run(string[] args)
 		{
 			var arguments = new Arguments(args);
+			var recoveryMap = arguments.GetValue("Game.Recovery", null);
+			if (!string.IsNullOrEmpty(recoveryMap))
+			{
+				Game.RunRecovery(arguments, recoveryMap);
+				return;
+			}
 
 			var engineDirArg = arguments.GetValue("Engine.EngineDir", null);
 			if (!string.IsNullOrEmpty(engineDirArg))
@@ -64,11 +73,37 @@ namespace OpenRA.Server
 			// Special case handling of Game.Mod argument: if it matches a real filesystem path
 			// then we use this to override the mod search path, and replace it with the mod id
 			var modID = arguments.GetValue("Game.Mod", null);
+#if IRONPOINTX
+			var packageMap = arguments.GetValue("IPX.Map", null);
+			var contentPath = arguments.GetValue("IPX.Content", null);
+			ContentSession content = null;
+			if (packageMap != null || contentPath != null || (modID == null && Directory.Exists(Path.Combine(Platform.EngineDir, "Content"))))
+			{
+				var roomCache = Path.Combine(Platform.EngineDir, "RoomCache");
+				var prepare = arguments.GetValue("IPX.PrepareRooms", null) == "True";
+				var managed = Environment.GetEnvironmentVariable("IPX_ROOM_STATUS") != null;
+				content = new ContentSession(Platform.EngineDir, Platform.SupportDir, contentPath, packageMap,
+					cache: prepare ? roomCache : null, preparedCache: managed ? roomCache : null,
+					locked: arguments.GetValue("IPX.Lock", null) is string lockFile ? ContentLock.Decode(File.ReadAllText(lockFile)) : null).Bind();
+				if (prepare)
+				{
+					if (content.Mount.Diagnostics.Count != 0)
+						throw new InvalidDataException(string.Join(Environment.NewLine, content.Mount.Diagnostics));
+
+					return;
+				}
+
+				if (content.Selected != null && arguments.GetValue("IPX.Lock", null) != null && managed)
+					content.Matches.UseServerLibrary(content.Selected.Lock);
+				modID = content.Mount.ModPath;
+			}
+#endif
+
 			var explicitModPaths = Array.Empty<string>();
 			if (modID != null && (File.Exists(modID) || Directory.Exists(modID)))
 			{
 				explicitModPaths = [modID];
-				modID = Path.GetFileNameWithoutExtension(modID);
+				modID = new DirectoryInfo(modID).Name;
 			}
 
 			if (modID == null)
@@ -95,6 +130,13 @@ namespace OpenRA.Server
 				var modData = Game.ModData = new ModData(mods[modID], mods);
 				modData.MapCache.LoadPreviewImages = false; // PERF: Server doesn't need previews, save memory by not loading them.
 				modData.MapCache.LoadMaps(modData);
+#if IRONPOINTX
+				if (content?.SelectedMapPath != null)
+				{
+					using var package = new OpenRA.FileSystem.Folder(content.SelectedMapPath);
+					settings.Map = Map.ComputeUID(package);
+				}
+#endif
 
 				var endpoints = new List<IPEndPoint> { new(IPAddress.IPv6Any, settings.ListenPort), new(IPAddress.Any, settings.ListenPort) };
 				var server = new Server(endpoints, settings, modData, ServerType.Dedicated);
@@ -103,7 +145,10 @@ namespace OpenRA.Server
 				while (true)
 				{
 					Thread.Sleep(1000);
-					if (server.State == ServerState.GameStarted && server.Conns.Count < 1)
+					if (server.State == ServerState.ShuttingDown)
+						break;
+
+					if (server.State == ServerState.GameStarted && !server.KeepMatchAlive && server.Conns.Count < 1)
 					{
 						WriteLineWithTimeStamp("No one is playing, shutting down...");
 						server.Shutdown();

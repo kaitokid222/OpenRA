@@ -20,6 +20,7 @@ namespace OpenRA.Mods.Common.Widgets.Logic
 		[FluentReference("endpoint")]
 		const string ConnectingToEndpoint = "label-connecting-to-endpoint";
 
+		readonly bool resuming;
 		readonly Action onConnect;
 		readonly Action onAbort;
 		readonly Action<string> onRetry;
@@ -28,11 +29,18 @@ namespace OpenRA.Mods.Common.Widgets.Logic
 		{
 			if (connection.ConnectionState == ConnectionState.Connected)
 			{
-				CloseWindow();
-				onConnect();
+				if (!resuming)
+					Connected();
 			}
 			else if (connection.ConnectionState == ConnectionState.NotConnected)
 			{
+				if (resuming)
+				{
+					om.TickImmediate();
+					if (om.GameStarted)
+						return;
+				}
+
 				CloseWindow();
 
 				var switchPanel = CurrentServerSettings.ServerExternalMod != null ? "CONNECTION_SWITCHMOD_PANEL" : "CONNECTIONFAILED_PANEL";
@@ -48,8 +56,15 @@ namespace OpenRA.Mods.Common.Widgets.Logic
 			}
 		}
 
+		void Connected()
+		{
+			CloseWindow();
+			onConnect();
+		}
+
 		void CloseWindow()
 		{
+			Game.BeforeGameStart -= Connected;
 			Game.ConnectionStateChanged -= ConnectionStateChanged;
 			Ui.CloseWindow();
 		}
@@ -62,6 +77,9 @@ namespace OpenRA.Mods.Common.Widgets.Logic
 			this.onRetry = onRetry;
 
 			Game.ConnectionStateChanged += ConnectionStateChanged;
+			resuming = endpoint.Resume != null;
+			if (resuming)
+				Game.BeforeGameStart += Connected;
 
 			var panel = widget;
 			panel.Get<ButtonWidget>("ABORT_BUTTON").OnClick = () => { CloseWindow(); onAbort(); };
@@ -121,6 +139,9 @@ namespace OpenRA.Mods.Common.Widgets.Logic
 			quitButton.OnClick = () => { onQuit(); leaving = true; };
 
 			retryButton.Visible = onRetry != null;
+			var canResume = connection.ReturnTarget != null && onRetry != null;
+			if (canResume)
+				retryButton.GetText = () => FluentProvider.GetMessage(RecoveryMessages.Resume);
 			retryButton.IsDisabled = () => leaving;
 			retryButton.OnClick = () =>
 			{
@@ -136,6 +157,7 @@ namespace OpenRA.Mods.Common.Widgets.Logic
 			var connectionError = widget.Get<LabelWidget>("CONNECTION_ERROR");
 			var connectionErrorText = orderManager.ServerError != null
 				? FluentProvider.GetMessage(orderManager.ServerError)
+				: canResume ? FluentProvider.GetMessage(RecoveryMessages.RetryHint)
 				: connection.ErrorMessage ?? FluentProvider.GetMessage(UnknownError);
 			connectionError.GetText = () => connectionErrorText;
 

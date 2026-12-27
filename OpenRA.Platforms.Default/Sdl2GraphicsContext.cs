@@ -82,19 +82,19 @@ namespace OpenRA.Platforms.Default
 		public IFrameBuffer CreateFrameBuffer(Size s)
 		{
 			VerifyThreadAffinity();
-			return new FrameBuffer(s, new Texture(), Color.FromArgb(0));
+			return new FrameBuffer(window, s, new Texture(), Color.FromArgb(0));
 		}
 
 		public IFrameBuffer CreateFrameBuffer(Size s, Color clearColor)
 		{
 			VerifyThreadAffinity();
-			return new FrameBuffer(s, new Texture(), clearColor);
+			return new FrameBuffer(window, s, new Texture(), clearColor);
 		}
 
 		public IFrameBuffer CreateFrameBuffer(Size s, ITextureInternal texture, Color clearColor)
 		{
 			VerifyThreadAffinity();
-			return new FrameBuffer(s, texture, clearColor);
+			return new FrameBuffer(window, s, texture, clearColor);
 		}
 
 		public IShader CreateShader(IShaderBindings bindings)
@@ -141,7 +141,7 @@ namespace OpenRA.Platforms.Default
 		public void Present()
 		{
 			VerifyThreadAffinity();
-			SDL.SDL_GL_SwapWindow(window.Window);
+			window.Present();
 		}
 
 		static int ModeFromPrimitiveType(PrimitiveType pt)
@@ -194,6 +194,28 @@ namespace OpenRA.Platforms.Default
 		{
 			VerifyThreadAffinity();
 			OpenGL.glDisable(OpenGL.GL_DEPTH_TEST);
+			OpenGL.CheckGLError();
+		}
+
+		public void SetSilhouettePass(SilhouettePass pass, byte reference)
+		{
+			VerifyThreadAffinity();
+			var mark = pass == SilhouettePass.MarkVisible;
+			var color = mark ? (byte)0 : (byte)1;
+			OpenGL.glColorMask(color, color, color, color);
+			OpenGL.glDepthMask(pass == SilhouettePass.Disabled ? (byte)1 : (byte)0);
+			OpenGL.glDepthFunc(pass == SilhouettePass.DrawHidden ? OpenGL.GL_GREATER : OpenGL.GL_LEQUAL);
+			if (pass == SilhouettePass.Disabled)
+				OpenGL.glDisable(OpenGL.GL_STENCIL_TEST);
+			else
+			{
+				if (mark && reference == 1)
+					OpenGL.glClear(OpenGL.GL_STENCIL_BUFFER_BIT);
+				OpenGL.glEnable(OpenGL.GL_STENCIL_TEST);
+				OpenGL.glStencilFunc(mark ? OpenGL.GL_ALWAYS : OpenGL.GL_NOTEQUAL, reference, 255);
+				OpenGL.glStencilOp(OpenGL.GL_KEEP, OpenGL.GL_KEEP, OpenGL.GL_REPLACE);
+			}
+
 			OpenGL.CheckGLError();
 		}
 

@@ -16,6 +16,14 @@ using OpenRA.Traits;
 
 namespace OpenRA.Mods.Common.Traits
 {
+	// World traits can adjust a named placement before its traits and
+	// notifications are initialized. An absent placement still gets a stable
+	// actor reference for selectors, but never enters the world.
+	public interface IConfigureMapSpawn
+	{
+		bool ConfigureMapSpawn(World world, string name, ActorReference reference);
+	}
+
 	[TraitLocation(SystemActors.World)]
 	[Desc("Spawns the initial units for each player upon game start.")]
 	public class SpawnMapActorsInfo : TraitInfo<SpawnMapActors> { }
@@ -27,6 +35,7 @@ namespace OpenRA.Mods.Common.Traits
 
 		public void WorldLoaded(World world, WorldRenderer wr)
 		{
+			var configuration = world.WorldActor.TraitsImplementing<IConfigureMapSpawn>().ToArray();
 			var preventMapSpawns = world.WorldActor.TraitsImplementing<IPreventMapSpawn>()
 				.Concat(world.WorldActor.Owner.PlayerActor.TraitsImplementing<IPreventMapSpawn>())
 				.ToArray();
@@ -34,6 +43,10 @@ namespace OpenRA.Mods.Common.Traits
 			foreach (var kv in world.Map.ActorDefinitions)
 			{
 				var actorReference = new ActorReference(kv.Value.Value, kv.Value);
+
+				var add = true;
+				foreach (var hook in configuration)
+					add &= hook.ConfigureMapSpawn(world, kv.Key, actorReference);
 
 				// If an actor's doesn't have a valid owner transfer ownership to neutral
 				var ownerInit = actorReference.Get<OwnerInit>();
@@ -46,7 +59,9 @@ namespace OpenRA.Mods.Common.Traits
 				if (PreventMapSpawn(world, actorReference, preventMapSpawns))
 					continue;
 
-				var actor = world.CreateActor(true, actorReference);
+				var actor = world.CreateActor(add, actorReference);
+				if (!add)
+					actor.Dispose();
 				Actors[kv.Key] = actor;
 				LastMapActorID = actor.ActorID;
 			}

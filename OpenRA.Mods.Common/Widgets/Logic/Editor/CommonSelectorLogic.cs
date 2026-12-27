@@ -12,6 +12,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.RegularExpressions;
 using OpenRA.Graphics;
 using OpenRA.Widgets;
 
@@ -45,6 +46,14 @@ namespace OpenRA.Mods.Common.Widgets.Logic
 
 		protected string[] allCategories;
 		protected string searchFilter;
+
+		// Category identifiers remain stable in rules and tilesets. Mods may opt in
+		// to localized labels without changing saved editor selections or templates.
+		public static string CategoryKey(string category) => "editor-category-" +
+			Regex.Replace(category.ToLowerInvariant(), "[^a-z0-9]+", "-").Trim('-');
+
+		public static string CategoryLabel(string category) =>
+			FluentProvider.TryGetMessage(CategoryKey(category), out var label) ? label : category;
 
 		protected CommonSelectorLogic(Widget widget, ModData modData, World world, WorldRenderer worldRenderer, string templateListId, string previewTemplateId)
 		{
@@ -88,7 +97,7 @@ namespace OpenRA.Mods.Common.Widgets.Logic
 					return searchResults;
 
 				if (SelectedCategories.Count == 1)
-					return SelectedCategories.First();
+					return CategoryLabel(SelectedCategories.First());
 
 				if (SelectedCategories.Count == allCategories.Length)
 					return all;
@@ -146,7 +155,7 @@ namespace OpenRA.Mods.Common.Widgets.Logic
 			foreach (var cat in FilteredCategories)
 			{
 				var category = categoryTemplate.Clone();
-				category.GetText = () => cat;
+				category.GetText = () => CategoryLabel(cat);
 				category.IsChecked = () => SelectedCategories.Contains(cat);
 				category.IsVisible = () => true;
 				category.OnClick = () =>

@@ -114,7 +114,8 @@ namespace OpenRA.Mods.Common.Traits
 
 		readonly CellLayer<TileInfo> tileInfos;
 		readonly CellLayer<bool> cellsDirty;
-		bool anyCellDirty;
+		readonly bool[] pendingRows;
+		readonly List<PPos> changedCells = [];
 		readonly (Sprite Sprite, float Scale, float Alpha)[] fogSprites, shroudSprites;
 
 		Shroud shroud;
@@ -144,7 +145,7 @@ namespace OpenRA.Mods.Common.Traits
 			tileInfos = new CellLayer<TileInfo>(map);
 
 			cellsDirty = new CellLayer<bool>(map);
-			anyCellDirty = true;
+			pendingRows = new bool[map.MapSize.Height];
 
 			// Load sprite variants
 			var variantCount = info.ShroudVariants.Length;
@@ -192,8 +193,6 @@ namespace OpenRA.Mods.Common.Traits
 
 			if (info.OverrideFullShroud != null)
 				edgesToSpriteIndexOffset[info.OverrideShroudIndex] = (byte)(variantStride - 1);
-
-			world.RenderPlayerChanged += WorldOnRenderPlayerChanged;
 		}
 
 		void IWorldLoaded.WorldLoaded(World w, WorldRenderer wr)
@@ -228,7 +227,11 @@ namespace OpenRA.Mods.Common.Traits
 			shroudLayer = new TerrainSpriteLayer(w, wr, emptySprite, shroudBlend, false);
 			fogLayer = new TerrainSpriteLayer(w, wr, emptySprite, fogBlend, false);
 
+			world.RenderPlayerChanged += WorldOnRenderPlayerChanged;
 			WorldOnRenderPlayerChanged(world.RenderPlayer);
+
+			// Preload the starting view while the loading screen is up.
+			UpdateRows(0, map.MapSize.Height);
 		}
 
 		Shroud.CellVisibility[] GetNeighborsVisbility(PPos puv)
@@ -273,6 +276,11 @@ namespace OpenRA.Mods.Common.Traits
 
 		(Edges EdgesShroud, Edges EdgesFog) GetEdges(PPos puv)
 		{
+			// Without a player shroud only the map boundary can cast edges.
+			// Diagonal neighbours on isometric maps can be two rows away.
+			if (shroud == null && map.Bounds.Contains(puv.U - 1, puv.V - 2) && map.Bounds.Contains(puv.U + 1, puv.V + 2))
+				return (Edges.None, Edges.None);
+
 			var cv = cellVisibility(puv);
 
 			// If a cell is covered by shroud, then all neighbors are covered by shroud and fog.
@@ -314,17 +322,31 @@ namespace OpenRA.Mods.Common.Traits
 			// Dirty the full projected space so the cells outside
 			// the map bounds can be initialized as fully shrouded.
 			cellsDirty.Clear(true);
-			anyCellDirty = true;
-			var tl = new PPos(0, 0);
-			var br = new PPos(map.MapSize.Width - 1, map.MapSize.Height - 1);
-			UpdateShroud(new ProjectedCellRegion(map, tl, br));
+			changedCells.Clear();
+			Array.Fill(pendingRows, true);
+		}
+
+		void UpdateRows(int first, int end)
+		{
+			// On a perspective change, rebuild each row immediately before
+			// it is first drawn. Cells in pending rows stay dirty, so repeated
+			// sight changes outside the viewport need no separate queue entry.
+			for (var row = first; row < end;)
+			{
+				var start = row;
+				if (!pendingRows[row++])
+					continue;
+
+				while (row < end && pendingRows[row])
+					row++;
+
+				Array.Clear(pendingRows, start, row - start);
+				UpdateShroud(new ProjectedCellRegion(map, new PPos(0, start), new PPos(map.MapSize.Width - 1, row - 1)));
+			}
 		}
 
 		void UpdateShroud(IEnumerable<PPos> region)
 		{
-			if (!anyCellDirty)
-				return;
-
 			foreach (var puv in region)
 			{
 				var uv = (MPos)puv;
@@ -348,26 +370,44 @@ namespace OpenRA.Mods.Common.Traits
 				shroudLayer.Update(uv, shroudSprite.Sprite, shroudPaletteReference, shroudPos, shroudSprite.Scale, shroudSprite.Alpha, true);
 				fogLayer.Update(uv, fogSprite.Sprite, fogPaletteReference, fogPos, fogSprite.Scale, fogSprite.Alpha, true);
 			}
-
-			anyCellDirty = false;
 		}
 
 		void IRenderShroud.RenderShroud(WorldRenderer wr)
 		{
-			UpdateShroud(map.ProjectedCells);
+			var (first, end) = shroudLayer.VisibleRows(wr.Viewport);
+			UpdateRows(first, end);
+
+			if (changedCells.Count > 0)
+			{
+				UpdateShroud(changedCells);
+				changedCells.Clear();
+			}
+
 			fogLayer.Draw(wr.Viewport);
 			shroudLayer.Draw(wr.Viewport);
+		}
+
+		void MarkDirty(PPos puv)
+		{
+			var uv = (MPos)puv;
+			if (cellsDirty[uv])
+				return;
+
+			cellsDirty[uv] = true;
+			changedCells.Add(puv);
 		}
 
 		void UpdateShroudCell(PPos puv)
 		{
 			var uv = (MPos)puv;
-			cellsDirty[uv] = true;
-			anyCellDirty = true;
+			MarkDirty(puv);
 			var cell = uv.ToCPos(map);
 			foreach (var direction in CVec.Directions)
-				if (map.Contains((PPos)(cell + direction).ToMPos(map)))
-					cellsDirty[cell + direction] = true;
+			{
+				var neighbor = (PPos)(cell + direction).ToMPos(map);
+				if (map.Contains(neighbor))
+					MarkDirty(neighbor);
+			}
 		}
 
 		(Sprite Sprite, float Scale, float Alpha) GetSprite((Sprite, float, float)[] sprites, Edges edges, int variant)
@@ -382,6 +422,10 @@ namespace OpenRA.Mods.Common.Traits
 		{
 			if (disposed)
 				return;
+
+			world.RenderPlayerChanged -= WorldOnRenderPlayerChanged;
+			if (shroud != null)
+				shroud.OnShroudChanged -= UpdateShroudCell;
 
 			shroudLayer.Dispose();
 			fogLayer.Dispose();

@@ -26,11 +26,12 @@ namespace OpenRA
 		public TextWriter Writer;
 	}
 
-	readonly record struct ChannelData(string Channel, string Text);
+	readonly record struct ChannelData(string Channel, string Text, bool Recovery = false);
 
 	public static class Log
 	{
 		const int CreateLogFileMaxRetryCount = 128;
+		static readonly bool ManagedRoom = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("IPX_ROOM_STATUS"));
 
 		static readonly ConcurrentDictionary<string, ChannelInfo> Channels = [];
 		static readonly Channel<ChannelData> Channel;
@@ -90,8 +91,37 @@ namespace OpenRA
 			FlushToDisk();
 		}
 
+		// The main perf and client logs are overwritten when a player restarts
+		// to reconnect. Keep two small windows of numeric diagnostics across
+		// launches, outside the simulation and network threads.
+		static void WriteRecoveryTrace(ChannelData item)
+		{
+			try
+			{
+				var line = $"{DateTime.UtcNow:O} {item.Channel} {item.Text}";
+				if (ManagedRoom)
+				{
+					Console.WriteLine("IPX-RECOVERY " + line);
+					return;
+				}
+
+				var path = Path.Combine(Platform.SupportDir, "Logs", "recovery.log");
+				if (File.Exists(path) && new FileInfo(path).Length >= 2 * 1024 * 1024)
+					File.Move(path, path + ".1", true);
+
+				File.AppendAllText(path, line + Environment.NewLine);
+			}
+			catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+			{
+				// Optional diagnostics must never prevent regular logging.
+			}
+		}
+
 		static void WriteValue(ChannelData item)
 		{
+			if (item.Recovery)
+				WriteRecoveryTrace(item);
+
 			var channel = GetChannel(item.Channel);
 			var writer = channel.Writer;
 			if (writer == null)
@@ -155,6 +185,14 @@ namespace OpenRA
 				}
 				catch (IOException) { }
 			}
+		}
+
+		// Never include user-controlled strings, identifiers or credentials.
+		internal static void WriteRecovery(string value) => WriteRecovery("server", value);
+
+		internal static void WriteRecovery(string channel, string value)
+		{
+			ChannelWriter.TryWrite(new ChannelData(channel, value, true));
 		}
 
 		public static void Write(string channelName, string value)

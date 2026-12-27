@@ -18,6 +18,14 @@ using OpenRA.Traits;
 
 namespace OpenRA.Mods.Common.Traits
 {
+	// Player-level coordination can rank visible, in-range actors more highly.
+	// Weapon, stance, relationship and visibility checks still belong to AutoTarget.
+	public interface IAutoTargetPriorityBonus
+	{
+		bool HasPriorityTargets { get; }
+		int PriorityBonus(Actor attacker, Actor target);
+	}
+
 	public enum UnitStance { HoldFire, ReturnFire, Defend, AttackAnything }
 
 	[RequireExplicitImplementation]
@@ -43,6 +51,9 @@ namespace OpenRA.Mods.Common.Traits
 
 		[Desc("Scan for new targets when idle.")]
 		public readonly bool ScanOnIdle = true;
+
+		[Desc("Ticks between checks for a higher priority target during automatic frontal attacks. Zero disables switching.")]
+		public readonly int RecheckInterval = 0;
 
 		[Desc("Set to a value >1 to override weapons maximum range for this.")]
 		public readonly int ScanRadius = -1;
@@ -333,6 +344,29 @@ namespace OpenRA.Mods.Common.Traits
 				ab.AttackTarget(target, AttackSource.AutoTarget, false, allowMove);
 		}
 
+		public Target RecheckPriority(Actor self, in Target current)
+		{
+			if (Info.RecheckInterval <= 0 || self.World.WorldTick % Info.RecheckInterval != 0 ||
+				IsTraitDisabled || Stance <= UnitStance.ReturnFire || current.Type != TargetType.Actor)
+				return current;
+
+			int Priority(Actor actor)
+			{
+				var types = actor.GetEnabledTargetTypes();
+				var relationship = self.Owner.RelationshipWith(actor.Owner);
+				foreach (var p in activeTargetPriorities)
+					if (p.ValidRelationships.HasRelationship(relationship) && p.ValidTargets.Overlaps(types) && !p.InvalidTargets.Overlaps(types))
+						return p.Priority;
+
+				return int.MinValue;
+			}
+
+			// Only switch to a strictly better target that can be engaged without chasing.
+			var other = ScanForTarget(self, false, Info.AllowTurning, true);
+			return other.Type == TargetType.Actor && other.Actor != current.Actor && Priority(other.Actor) > Priority(current.Actor)
+				? other : current;
+		}
+
 		public bool HasValidTargetPriority(Actor self, Player owner, BitSet<TargetableType> targetTypes)
 		{
 			if (owner == null || Stance <= UnitStance.ReturnFire)
@@ -373,6 +407,10 @@ namespace OpenRA.Mods.Common.Traits
 			// PERF: Avoid allocating a new list for each target.
 			List<AutoTargetPriorityInfo> validPriorities = [];
 
+			var coordination = self.Owner.PlayerActor.TraitOrDefault<IAutoTargetPriorityBonus>();
+			if (coordination?.HasPriorityTargets != true)
+				coordination = null;
+
 			foreach (var target in targetsInRange)
 			{
 				BitSet<TargetableType> targetTypes;
@@ -411,11 +449,16 @@ namespace OpenRA.Mods.Common.Traits
 				else
 					continue;
 
+				var bonus = target.Type == TargetType.Actor && coordination != null ? coordination.PriorityBonus(self, target.Actor) : 0;
+				if (bonus != 0 && !ab.ChooseArmamentsForTarget(target, false).Any(arm => target.IsInRange(self.CenterPosition, arm.MaxRange())
+					&& !target.IsInRange(self.CenterPosition, arm.Weapon.MinRange)))
+					bonus = 0;
+
 				validPriorities.Clear();
 				foreach (var ati in activePriorities)
 				{
 					// Already have a higher priority target
-					if (ati.Priority < chosenTargetPriority)
+					if (ati.Priority + bonus < chosenTargetPriority)
 						continue;
 
 					// Incompatible relationship
@@ -456,11 +499,11 @@ namespace OpenRA.Mods.Common.Traits
 				var targetRange = (target.CenterPosition - self.CenterPosition).Length;
 				foreach (var ati in validPriorities)
 				{
-					if (chosenTarget.Type == TargetType.Invalid || chosenTargetPriority < ati.Priority
-						|| (chosenTargetPriority == ati.Priority && targetRange < chosenTargetRange))
+					if (chosenTarget.Type == TargetType.Invalid || chosenTargetPriority < ati.Priority + bonus
+						|| (chosenTargetPriority == ati.Priority + bonus && targetRange < chosenTargetRange))
 					{
 						chosenTarget = target;
-						chosenTargetPriority = ati.Priority;
+						chosenTargetPriority = ati.Priority + bonus;
 						chosenTargetRange = targetRange;
 					}
 				}
