@@ -85,12 +85,19 @@ namespace OpenRA.Mods.Common.Traits
 			return world.Map.Ramp[cell] == 0 && bi.TerrainTypes.Contains(world.Map.GetTerrainInfo(cell).Type);
 		}
 
+		// Exits and rally points may be walkable even when resources prevent construction.
+		public static bool CanPlaceBuildingTile(this World world, CPos cell, ActorInfo ai, BuildingInfo bi, IResourceLayer resources, Actor toIgnore = null)
+		{
+			return world.IsCellBuildable(cell, ai, bi, toIgnore) && resources?.GetResource(cell).Type == null;
+		}
+
 		public static bool CanPlaceBuilding(this World world, CPos cell, ActorInfo ai, BuildingInfo bi, Actor toIgnore)
 		{
 			if (bi.AllowInvalidPlacement)
 				return true;
 
-			bool CanPlace(CPos t) => world.IsCellBuildable(t, ai, bi, toIgnore);
+			var resources = world.WorldActor.TraitOrDefault<IResourceLayer>();
+			bool CanPlace(CPos t) => world.CanPlaceBuildingTile(t, ai, bi, resources, toIgnore);
 			return bi is IPartialBuildingFootprintInfo ? bi.Tiles(cell).Any(CanPlace) : bi.Tiles(cell).All(CanPlace);
 		}
 
@@ -103,6 +110,7 @@ namespace OpenRA.Mods.Common.Traits
 			if (world.CanPlaceBuilding(cell, ai, bi, null))
 				yield return (cell, null);
 
+			var resources = world.WorldActor.TraitOrDefault<IResourceLayer>();
 			foreach (var direction in LineDirections)
 			{
 				for (var distance = 1; distance < lbi.Range; distance++)
@@ -111,7 +119,7 @@ namespace OpenRA.Mods.Common.Traits
 					if (!world.Map.Contains(candidate) || !owner.Shroud.IsExplored(candidate))
 						break;
 
-					if (world.IsCellBuildable(candidate, segment, building))
+					if (world.CanPlaceBuildingTile(candidate, segment, building, resources))
 						continue;
 
 					var node = world.ActorMap.GetActorsAt(candidate).FirstOrDefault(a =>

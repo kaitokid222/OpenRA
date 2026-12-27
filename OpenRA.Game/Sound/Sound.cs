@@ -381,7 +381,7 @@ namespace OpenRA
 			if (voicedActor != null)
 			{
 				if (!rules.VoicePools.Value.TryGetValue(definition, out var p))
-					throw new InvalidOperationException($"Can't find {definition} in voice pool.");
+					return false;
 
 				pool = p;
 			}

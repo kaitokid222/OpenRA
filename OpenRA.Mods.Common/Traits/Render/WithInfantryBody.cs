@@ -14,6 +14,7 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using OpenRA.Graphics;
 using OpenRA.Mods.Common.Graphics;
+using OpenRA.Primitives;
 using OpenRA.Traits;
 
 namespace OpenRA.Mods.Common.Traits.Render
@@ -67,7 +68,7 @@ namespace OpenRA.Mods.Common.Traits.Render
 		}
 	}
 
-	public class WithInfantryBody : ConditionalTrait<WithInfantryBodyInfo>, ITick, INotifyAttack, INotifyIdle
+	public class WithInfantryBody : ConditionalTrait<WithInfantryBodyInfo>, ITick, INotifyAttack, INotifyIdle, IAutoMouseBounds
 	{
 		readonly IMove move;
 		protected readonly Animation DefaultAnimation;
@@ -98,6 +99,15 @@ namespace OpenRA.Mods.Common.Traits.Render
 			PlayStandAnimation(self);
 
 			move = init.Self.Trait<IMove>();
+		}
+
+		// Explicit bounds and higher-priority per-frame bounds take precedence.
+		Rectangle IAutoMouseBounds.AutoMouseoverBounds(Actor self, WorldRenderer wr)
+		{
+			if (IsTraitDisabled || DefaultAnimation.CurrentSequence == null)
+				return Rectangle.Empty;
+
+			return DefaultAnimation.ScreenBounds(wr, self.CenterPosition, WVec.Zero);
 		}
 
 		protected override void Created(Actor self)

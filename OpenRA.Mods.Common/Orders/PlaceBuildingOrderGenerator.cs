@@ -284,11 +284,12 @@ namespace OpenRA.Mods.Common.Orders
 			}
 			else
 			{
+				var resources = world.WorldActor.TraitOrDefault<IResourceLayer>();
 				var isCloseEnough = buildingInfo.IsCloseEnoughToBase(world, world.LocalPlayer, actorInfo, topLeft);
 				foreach (var t in buildingInfo.Tiles(topLeft))
 					footprint.Add(
 						t,
-						MakeCellType(isCloseEnough && world.IsCellBuildable(t, actorInfo, buildingInfo)));
+						MakeCellType(isCloseEnough && world.CanPlaceBuildingTile(t, actorInfo, buildingInfo, resources)));
 			}
 
 			return preview?.Render(wr, topLeft, footprint) ?? [];

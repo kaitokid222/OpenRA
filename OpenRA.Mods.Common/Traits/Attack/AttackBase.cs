@@ -224,7 +224,11 @@ namespace OpenRA.Mods.Common.Traits
 
 		string IOrderVoice.VoicePhraseForOrder(Actor self, Order order)
 		{
-			return order.OrderString == attackOrderName || order.OrderString == forceAttackOrderName ? Info.Voice : null;
+			if (order.OrderString != attackOrderName && order.OrderString != forceAttackOrderName)
+				return null;
+
+			// Some voice sets provide a dedicated attack response instead of generic Action.
+			return Info.Voice == "Action" && !self.HasVoice("Action") ? "Attack" : Info.Voice;
 		}
 
 		public abstract Activity GetAttackActivity(
