@@ -7,7 +7,6 @@
     <Optimize>true</Optimize>
     <LangVersion>13</LangVersion>
     <DebugSymbols>true</DebugSymbols>
-    <IronPointXCoreProject Condition="'$(IronPointXCoreProject)' == ''">$(MSBuildThisFileDirectory)../IronPointX.Core/IronPointX.Core.csproj</IronPointXCoreProject>
     <EngineRootPath Condition="'$(EngineRootPath)' == ''">..</EngineRootPath>
     <OutputPath>$(EngineRootPath)/bin</OutputPath>
     <PlatformTarget>AnyCPU</PlatformTarget>
