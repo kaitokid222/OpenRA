@@ -77,7 +77,11 @@ namespace OpenRA.Widgets
 
 			var window = Game.ModData.WidgetLoader.LoadWidget(args, parent ?? Root, id);
 			if (WindowList.Count > 0)
-				Root.HideChild(WindowList.Peek());
+			{
+				var previous = WindowList.Peek();
+				previous.Parent.HideChild(previous);
+			}
+
 			WindowList.Push(window);
 			return window;
 		}
