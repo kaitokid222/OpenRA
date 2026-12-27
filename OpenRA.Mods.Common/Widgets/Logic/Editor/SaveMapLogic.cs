@@ -305,8 +305,6 @@ namespace OpenRA.Mods.Common.Widgets.Logic
 			}
 
 			saveMap(combinedPath);
-
-			SaveMapMarkerTiles(map, modData, world);
 		}
 
 		public static void SaveMapInner(Map map, IReadWritePackage package, World world, ModData modData)
@@ -318,6 +316,12 @@ namespace OpenRA.Mods.Common.Widgets.Logic
 				ArgumentNullException.ThrowIfNull(package);
 
 				map.Save(package);
+
+				// A new map can be saved from the shell before it has an editor
+				// world. Persist markers from the active editor before onSave
+				// can switch worlds, including saves confirmed after a prompt.
+				if (world.Type == WorldType.Editor && world.Map == map)
+					SaveMapMarkerTiles(map, modData, world);
 
 				var actionManager = world.WorldActor.TraitOrDefault<EditorActionManager>();
 				if (actionManager != null)
@@ -355,8 +359,8 @@ namespace OpenRA.Mods.Common.Widgets.Logic
 		{
 			try
 			{
-				var markerLayerOverlay = world.WorldActor.Trait<MarkerLayerOverlay>();
-				if (markerLayerOverlay.Tiles.Count == 0)
+				var markerLayerOverlay = world.WorldActor.TraitOrDefault<MarkerLayerOverlay>();
+				if (markerLayerOverlay == null || markerLayerOverlay.Tiles.Count == 0)
 					return;
 
 				var mod = modData.Manifest.Metadata;
