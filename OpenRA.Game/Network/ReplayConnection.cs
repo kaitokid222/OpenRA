@@ -35,6 +35,9 @@ namespace OpenRA.Network
 		public readonly string Filename;
 
 		public ReplayConnection(string replayFilename)
+			: this(replayFilename, Game.ModData.GetOrCreate<GameSpeeds>()) { }
+
+		public ReplayConnection(string replayFilename, GameSpeeds gameSpeeds)
 		{
 			Filename = replayFilename;
 			FinalGameTick = ReplayMetadata.Read(replayFilename).GameInfo.FinalGameTick;
@@ -44,6 +47,7 @@ namespace OpenRA.Network
 			using (var rs = File.OpenRead(replayFilename))
 			{
 				var packets = new List<(int ClientId, byte[] Packet)>();
+				var lastOrders = new Dictionary<int, int>();
 				var chunk = new Chunk();
 				while (rs.Position < rs.Length)
 				{
@@ -57,7 +61,12 @@ namespace OpenRA.Network
 					packets.Add((client, packet));
 
 					if (packet.Length > 4 && (packet[4] == (byte)OrderType.Disconnect || packet[4] == (byte)OrderType.SyncHash))
+					{
+						if (OrderIO.TryParseDisconnect((client, packet), out var disconnect))
+							lastOrders.Remove(disconnect.ClientId);
+
 						continue;
+					}
 
 					if (frame == 0)
 					{
@@ -67,7 +76,12 @@ namespace OpenRA.Network
 							foreach (var o in orders.Orders.GetOrders(null))
 							{
 								if (o.OrderString == "StartGame")
+								{
 									IsValid = true;
+									if (FinalGameTick == 0)
+										foreach (var c in LobbyInfo.NonBotClients)
+											lastOrders[c.Index] = 0;
+								}
 								else if (o.OrderString == "SyncInfo" && !IsValid)
 									LobbyInfo = Session.Deserialize(o.TargetString, o.OrderString);
 							}
@@ -82,12 +96,19 @@ namespace OpenRA.Network
 						chunks.Enqueue(chunk);
 						chunk = new Chunk();
 
+						if (lastOrders.ContainsKey(client))
+							lastOrders[client] = frame;
+
 						TickCount = Math.Max(TickCount, frame);
 					}
 				}
+
+				// When recording stops mid-game, one client may already have sent orders
+				// for a future frame. OrderManager needs input from every remaining client.
+				foreach (var lastFrame in lastOrders.Values)
+					TickCount = Math.Min(TickCount, lastFrame);
 			}
 
-			var gameSpeeds = Game.ModData.GetOrCreate<GameSpeeds>();
 			var gameSpeedName = LobbyInfo.GlobalSettings.OptionOrDefault("gamespeed", gameSpeeds.DefaultSpeed);
 			orderLatency = gameSpeeds.Speeds[gameSpeedName].OrderLatency;
 		}
