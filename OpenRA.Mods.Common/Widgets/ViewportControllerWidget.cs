@@ -49,6 +49,7 @@ namespace OpenRA.Mods.Common.Widgets
 
 		public readonly string TooltipTemplate = "WORLD_TOOLTIP";
 		public readonly string TooltipContainer;
+		public readonly bool ShowActorTooltipExtras = true;
 
 		public WorldTooltipType TooltipType { get; private set; }
 		public ITooltip ActorTooltip { get; private set; }
@@ -244,7 +245,8 @@ namespace OpenRA.Mods.Common.Widgets
 				ActorTooltip = underCursor.TraitsImplementing<ITooltip>().FirstEnabledTraitOrDefault();
 				if (ActorTooltip != null)
 				{
-					ActorTooltipExtra = underCursor.TraitsImplementing<IProvideTooltipInfo>().ToArray();
+					if (ShowActorTooltipExtras)
+						ActorTooltipExtra = underCursor.TraitsImplementing<IProvideTooltipInfo>().ToArray();
 					TooltipType = WorldTooltipType.Actor;
 				}
 
@@ -261,7 +263,7 @@ namespace OpenRA.Mods.Common.Widgets
 
 				// HACK: This leaks the tooltip state through the fog
 				// This will cause issues for any downstream mods that use IProvideTooltipInfo on enemy actors
-				if (frozen.Actor != null)
+				if (ShowActorTooltipExtras && frozen.Actor != null)
 					ActorTooltipExtra = frozen.Actor.TraitsImplementing<IProvideTooltipInfo>().ToArray();
 
 				TooltipType = WorldTooltipType.FrozenActor;

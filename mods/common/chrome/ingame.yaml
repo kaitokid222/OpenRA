@@ -45,6 +45,7 @@ Container@INGAME_ROOT:
 					Width: WINDOW_WIDTH
 					Height: WINDOW_HEIGHT
 					TooltipContainer: TOOLTIP_CONTAINER
+					ShowActorTooltipExtras: False
 					ZoomInKey: ZoomIn
 					ZoomOutKey: ZoomOut
 					ScrollUpKey: MapScrollUp
