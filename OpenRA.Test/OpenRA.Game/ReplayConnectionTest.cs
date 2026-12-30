@@ -86,6 +86,14 @@ namespace OpenRA.Test
 		}
 
 		[Test]
+		public void TrailingDisconnectCompletesTheLastFrame()
+		{
+			using var replay = ReadReplay(0, (1, Orders(1)), (2, Orders(1)), (1, Orders(2)),
+				(0, Disconnect(2, 2)), (1, OrderIO.SerializeSync((2, 456, 2))));
+			Assert.That(replay.TickCount, Is.EqualTo(2));
+		}
+
+		[Test]
 		public void MissingFirstOrderLeavesNoCompleteFrame()
 		{
 			using var replay = ReadReplay(0, (1, Orders(1)));

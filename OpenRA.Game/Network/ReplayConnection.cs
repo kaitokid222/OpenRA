@@ -49,11 +49,39 @@ namespace OpenRA.Network
 				var packets = new List<(int ClientId, byte[] Packet)>();
 				var lastOrders = new Dictionary<int, int>();
 				var chunk = new Chunk();
+
+				void EnqueueChunk(int frame)
+				{
+					chunk.Frame = frame;
+					chunk.Packets = packets.ToArray();
+					packets.Clear();
+					chunks.Enqueue(chunk);
+					chunk = new Chunk();
+				}
+
 				while (rs.Position < rs.Length)
 				{
 					var client = rs.ReadInt32();
 					if (client == ReplayMetadata.MetaStartMarker)
+					{
+						// If recording stopped mid-game, one client may already have sent orders
+						// for a future frame. OrderManager needs input from every remaining client.
+						foreach (var lastFrame in lastOrders.Values)
+							TickCount = Math.Min(TickCount, lastFrame);
+
+						// A disconnect can complete a frame after its last order. Keep the
+						// accompanying sync checks even if no more order packets follow.
+						if (FinalGameTick == 0 && TickCount > 0 && packets.Count > 0)
+						{
+							packets.RemoveAll(p => !OrderIO.TryParseSync(p.Packet, out _) &&
+								(!OrderIO.TryParseDisconnect(p, out var drop) || drop.Frame > TickCount));
+
+							if (packets.Count > 0)
+								EnqueueChunk(TickCount);
+						}
+
 						break;
+					}
 
 					var packetLen = rs.ReadInt32();
 					var packet = rs.ReadBytes(packetLen);
@@ -89,12 +117,7 @@ namespace OpenRA.Network
 					}
 					else
 					{
-						// Regular order - finalize the chunk
-						chunk.Frame = frame;
-						chunk.Packets = packets.ToArray();
-						packets.Clear();
-						chunks.Enqueue(chunk);
-						chunk = new Chunk();
+						EnqueueChunk(frame);
 
 						if (lastOrders.ContainsKey(client))
 							lastOrders[client] = frame;
@@ -102,11 +125,6 @@ namespace OpenRA.Network
 						TickCount = Math.Max(TickCount, frame);
 					}
 				}
-
-				// When recording stops mid-game, one client may already have sent orders
-				// for a future frame. OrderManager needs input from every remaining client.
-				foreach (var lastFrame in lastOrders.Values)
-					TickCount = Math.Min(TickCount, lastFrame);
 			}
 
 			var gameSpeedName = LobbyInfo.GlobalSettings.OptionOrDefault("gamespeed", gameSpeeds.DefaultSpeed);
