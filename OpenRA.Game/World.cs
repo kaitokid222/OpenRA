@@ -139,6 +139,37 @@ namespace OpenRA
 		// Replay the decision state up to this boundary without re-sending older orders.
 		public bool HasRecordedBotOrders => OrderManager.NetFrameNumber < OrderManager.GameSaveLastFrame;
 
+		Support.MersenneTwister activeBotRandom;
+		internal bool ReplayingBotOrders => activeBotRandom != null && HasRecordedBotOrders;
+
+		// Isolate each planner from render frequency, other players and SharedRandom.
+		// Restore the previous stream even if a nested callback or a module fails.
+		public readonly ref struct BotDecision
+		{
+			readonly World world;
+			readonly Support.MersenneTwister previous;
+
+			public BotDecision(World world, Support.MersenneTwister random)
+			{
+				this.world = world;
+				previous = world.activeBotRandom;
+				if (previous != random)
+				{
+					world.LocalRandom.SwapState(random);
+					world.activeBotRandom = random;
+				}
+			}
+
+			public void Dispose()
+			{
+				if (previous != world.activeBotRandom)
+				{
+					world.LocalRandom.SwapState(world.activeBotRandom);
+					world.activeBotRandom = previous;
+				}
+			}
+		}
+
 		public int GameSaveLoadingPercentage => OrderManager.NetFrameNumber * 100 / OrderManager.GameSaveLastFrame;
 
 		void SetLocalPlayer(Player localPlayer)
@@ -234,6 +265,10 @@ namespace OpenRA
 			frameListeners = WorldActor.TraitsImplementing<IWorldFrame>().ToArray();
 			notifyDisconnected = WorldActor.TraitsImplementing<INotifyPlayerDisconnected>().ToArray();
 
+			// Some bot modules stagger their initial timers when players are
+			// created, before the first bot tick. Restore local effects afterwards.
+			using var initialization = new BotDecision(this,
+				new Support.MersenneTwister(orderManager.LobbyInfo.GlobalSettings.RandomSeed));
 			LongBitSet<PlayerBitMask>.Reset();
 
 			// Create an isolated RNG to simplify synchronization between client and server player faction/spawn assignments

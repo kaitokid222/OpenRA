@@ -146,7 +146,9 @@ namespace OpenRA.Network
 
 		public void IssueOrder(Order order)
 		{
-			if (Rebuilding)
+			// A bot still advances its plan and drains its queue during load.
+			// The last recorded net frame already generates the next, unsaved input.
+			if (Rebuilding || World?.ReplayingBotOrders == true)
 				return;
 
 			if (order.IsImmediate)
