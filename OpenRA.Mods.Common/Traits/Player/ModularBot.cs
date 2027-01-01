@@ -92,6 +92,12 @@ namespace OpenRA.Mods.Common.Traits
 				ibe.BotEnabled(this);
 		}
 
+		OpenRA.Support.MersenneTwister decisionRandom;
+
+		World.BotDecision BeginDecision() =>
+			new(world, decisionRandom ??= new OpenRA.Support.MersenneTwister(
+				unchecked(world.LobbyInfo.GlobalSettings.RandomSeed + (int)player.PlayerActor.ActorID * 397)));
+
 		void IBot.QueueOrder(Order order)
 		{
 			if (IsEnabled)
@@ -122,8 +128,10 @@ namespace OpenRA.Mods.Common.Traits
 				}
 			}
 
-			if (!IsEnabled || self.World.IsLoadingGameSave)
+			if (!IsEnabled || world.IsReplay)
 				return;
+
+			using var decision = BeginDecision();
 
 			using (new PerfSample("bot_tick"))
 			{
@@ -142,9 +150,10 @@ namespace OpenRA.Mods.Common.Traits
 
 		void INotifyDamage.Damaged(Actor self, AttackInfo e)
 		{
-			if (!IsEnabled || self.World.IsLoadingGameSave || (world.HasRecovery && !world.LocallyControlled(player)))
+			if (!IsEnabled || world.IsReplay || (world.HasRecovery && !world.LocallyControlled(player)))
 				return;
 
+			using var decision = BeginDecision();
 			using (new PerfSample("bot_attack_response"))
 			{
 				Sync.RunUnsynced(Game.Settings.Debug.SyncCheckBotModuleCode, world, () =>

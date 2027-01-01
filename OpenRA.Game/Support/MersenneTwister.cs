@@ -40,6 +40,19 @@ namespace OpenRA.Support
 			writer.Write(System.Runtime.InteropServices.MemoryMarshal.AsBytes(mt.AsSpan()));
 		}
 
+		// Existing modules use the world's local generator. Keep their reference
+		// stable and swap the complete stream without allocating on each tick.
+		internal void SwapState(MersenneTwister other)
+		{
+			Span<uint> buffer = stackalloc uint[mt.Length];
+			mt.AsSpan().CopyTo(buffer);
+			other.mt.AsSpan().CopyTo(mt);
+			buffer.CopyTo(other.mt);
+			(index, other.index) = (other.index, index);
+			(Last, other.Last) = (other.Last, Last);
+			(TotalCount, other.TotalCount) = (other.TotalCount, TotalCount);
+		}
+
 		/// <summary>
 		/// Produces a random unsigned 32-bit integer.
 		/// </summary>
