@@ -61,6 +61,7 @@ namespace OpenRA.Traits
 		bool IsDead { get; }
 
 		void InflictDamage(Actor self, Actor attacker, Damage damage, bool ignoreModifiers);
+		void InflictDamage(Actor self, Actor attacker, Damage damage, bool ignoreModifiers, bool bypassStasis);
 		void Kill(Actor self, Actor attacker, BitSet<DamageType> damageTypes);
 	}
 

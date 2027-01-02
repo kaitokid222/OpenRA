@@ -232,14 +232,17 @@ namespace OpenRA.Mods.Common.Traits
 			}
 		}
 
-		public void InflictDamage(Actor self, Actor attacker, Damage damage, bool ignoreModifiers)
+		public void InflictDamage(Actor self, Actor attacker, Damage damage, bool ignoreModifiers) =>
+			InflictDamage(self, attacker, damage, ignoreModifiers, false);
+
+		public void InflictDamage(Actor self, Actor attacker, Damage damage, bool ignoreModifiers, bool bypassStasis)
 		{
 			// Overkill! Don't count extra hits as more kills!
 			if (IsDead)
 				return;
 
 			// Scripted self-removal (including a defeated owner's army) must still complete.
-			if (self.IsInStasis && damage.MilliValue > 0 && !(ignoreModifiers && attacker == self && damage.MilliValue >= MaxMilliHP))
+			if (!bypassStasis && self.IsInStasis && damage.MilliValue > 0 && !(ignoreModifiers && attacker == self && damage.MilliValue >= MaxMilliHP))
 				return;
 
 			var oldState = DamageState;
@@ -281,6 +284,10 @@ namespace OpenRA.Mods.Common.Traits
 			{
 				MilliHP = next;
 				RememberHealth();
+
+				// Display interpolation is suspended while the actor is frozen.
+				if (bypassStasis && self.IsInStasis)
+					DisplayHP = HP;
 			}
 
 			var ai = new AttackInfo
